@@ -1,0 +1,1119 @@
+local plrs = game:GetService("Players")
+local rs = game:GetService("RunService")
+local uis = game:GetService("UserInputService")
+local sg = game:GetService("StarterGui")
+local ts = game:GetService("TweenService")
+local lp = plrs.LocalPlayer
+
+local env = (getgenv and getgenv()) or _G
+if env._DahoodCamlockCleanup then
+	pcall(env._DahoodCamlockCleanup)
+end
+
+local config = {
+	enabled = true,
+	key = Enum.KeyCode.V,
+	toggle_fov_key = Enum.KeyCode.F5,
+	toggle_ui_key = Enum.KeyCode.Insert,
+	part = "Head",
+	y_offset = -0.2,
+	fov = 80,
+	min_fov = 20,
+	max_fov = 300,
+	thick = 1.5,
+	idle_clr = Color3.fromRGB(255, 65, 85),
+	target_clr = Color3.fromRGB(0, 255, 150),
+	highlight_clr = Color3.fromRGB(0, 255, 150),
+	highlight_fill = Color3.fromRGB(0, 255, 150),
+	unlock_on_death = true,
+	center_fov = true,
+	wall_check = true,
+	unlock_behind_wall = true,
+	force_screen_gui_fov = true
+}
+
+local target = nil
+local highlight = nil
+local fov_visible = true
+local side_ui_visible = true
+local connections = {}
+local selected_names = {}
+local search_query = ""
+local is_closing_ui = false
+local dragging_fov = false
+local dragging_fov_panel = false
+local fov_panel_drag_offset = Vector2.zero
+local listening_for_lock_key = false
+
+local function tween(obj, info, props)
+	local t = ts:Create(obj, info, props)
+	t:Play()
+	return t
+end
+
+local function get_cam()
+	return workspace.CurrentCamera
+end
+
+local function get_fov_center()
+	local cam = get_cam()
+	if config.center_fov then
+		if cam and cam.ViewportSize.X > 1 and cam.ViewportSize.Y > 1 then
+			return Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
+		end
+		return Vector2.new(960, 540)
+	end
+	return uis:GetMouseLocation()
+end
+
+local use_drawing = (not config.force_screen_gui_fov)
+	and (typeof(Drawing) == "table" or typeof(Drawing) == "userdata")
+	and type(Drawing.new) == "function"
+
+local circle = nil
+local fallback_frame = nil
+local fallback_stroke = nil
+
+if use_drawing then
+	local ok, obj = pcall(function()
+		local c = Drawing.new("Circle")
+		c.Visible = true
+		c.Filled = false
+		c.Transparency = 1
+		c.NumSides = 64
+		c.Radius = config.fov
+		c.Thickness = config.thick
+		c.Position = get_fov_center()
+		c.Color = config.idle_clr
+		return c
+	end)
+	if ok and obj then
+		circle = obj
+	else
+		use_drawing = false
+	end
+end
+
+local main_gui = Instance.new("ScreenGui")
+main_gui.Name = "CamlockSystemGui"
+main_gui.ResetOnSpawn = false
+main_gui.IgnoreGuiInset = true
+main_gui.DisplayOrder = 999999
+main_gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+local gui_parent_ok = pcall(function()
+	main_gui.Parent = gethui and gethui() or lp:WaitForChild("PlayerGui")
+end)
+if not gui_parent_ok then
+	main_gui.Parent = lp:WaitForChild("PlayerGui")
+end
+
+if not use_drawing then
+	fallback_frame = Instance.new("Frame")
+	fallback_frame.Name = "FovCircle"
+	fallback_frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	fallback_frame.Size = UDim2.fromOffset(config.fov * 2, config.fov * 2)
+	fallback_frame.Position = UDim2.fromOffset(get_fov_center().X, get_fov_center().Y)
+	fallback_frame.BackgroundTransparency = 1
+	fallback_frame.Visible = fov_visible
+	fallback_frame.ZIndex = 999999
+	fallback_frame.Parent = main_gui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(1, 0)
+	corner.Parent = fallback_frame
+
+	fallback_stroke = Instance.new("UIStroke")
+	fallback_stroke.Thickness = config.thick
+	fallback_stroke.Color = config.idle_clr
+	fallback_stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	fallback_stroke.Parent = fallback_frame
+end
+
+-- ================= MINI FOV ADJUSTER + KEYBIND UI =================
+local fov_panel = Instance.new("Frame")
+fov_panel.Name = "MiniFovAdjuster"
+fov_panel.Size = UDim2.fromOffset(216, 102)
+fov_panel.Position = UDim2.new(0.5, -108, 1, -128)
+fov_panel.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+fov_panel.BackgroundTransparency = 0.08
+fov_panel.BorderSizePixel = 0
+fov_panel.Active = true
+fov_panel.Parent = main_gui
+Instance.new("UICorner", fov_panel).CornerRadius = UDim.new(0, 10)
+
+local fov_stroke = Instance.new("UIStroke", fov_panel)
+fov_stroke.Thickness = 1.3
+fov_stroke.Color = Color3.fromRGB(0, 220, 255)
+fov_stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+local fov_title = Instance.new("TextLabel")
+fov_title.Size = UDim2.new(1, -68, 0, 22)
+fov_title.Position = UDim2.fromOffset(10, 4)
+fov_title.BackgroundTransparency = 1
+fov_title.Text = "FOV: " .. tostring(config.fov)
+fov_title.TextColor3 = Color3.fromRGB(240, 244, 255)
+fov_title.Font = Enum.Font.GothamBold
+fov_title.TextSize = 11.5
+fov_title.TextXAlignment = Enum.TextXAlignment.Left
+fov_title.Parent = fov_panel
+
+local fov_toggle_btn = Instance.new("TextButton")
+fov_toggle_btn.Size = UDim2.fromOffset(48, 20)
+fov_toggle_btn.Position = UDim2.new(1, -56, 0, 5)
+fov_toggle_btn.BackgroundColor3 = Color3.fromRGB(24, 95, 68)
+fov_toggle_btn.Text = "ON"
+fov_toggle_btn.TextColor3 = Color3.fromRGB(220, 255, 240)
+fov_toggle_btn.Font = Enum.Font.GothamBold
+fov_toggle_btn.TextSize = 10
+fov_toggle_btn.AutoButtonColor = false
+fov_toggle_btn.Parent = fov_panel
+Instance.new("UICorner", fov_toggle_btn).CornerRadius = UDim.new(0, 5)
+
+local slider_hit_area = Instance.new("TextButton")
+slider_hit_area.Name = "SliderHitArea"
+slider_hit_area.Size = UDim2.new(1, -16, 0, 22)
+slider_hit_area.Position = UDim2.fromOffset(8, 29)
+slider_hit_area.BackgroundTransparency = 1
+slider_hit_area.Text = ""
+slider_hit_area.AutoButtonColor = false
+slider_hit_area.ZIndex = 3
+slider_hit_area.Parent = fov_panel
+
+local slider_track = Instance.new("Frame")
+slider_track.Name = "SliderTrack"
+slider_track.Size = UDim2.new(1, -20, 0, 8)
+slider_track.Position = UDim2.fromOffset(10, 36)
+slider_track.BackgroundColor3 = Color3.fromRGB(32, 37, 48)
+slider_track.BorderSizePixel = 0
+slider_track.ZIndex = 2
+slider_track.Parent = fov_panel
+Instance.new("UICorner", slider_track).CornerRadius = UDim.new(1, 0)
+
+local init_ratio = math.clamp((config.fov - config.min_fov) / (config.max_fov - config.min_fov), 0, 1)
+
+local slider_fill = Instance.new("Frame")
+slider_fill.Size = UDim2.new(init_ratio, 0, 1, 0)
+slider_fill.BackgroundColor3 = Color3.fromRGB(0, 220, 255)
+slider_fill.BorderSizePixel = 0
+slider_fill.ZIndex = 2
+slider_fill.Parent = slider_track
+Instance.new("UICorner", slider_fill).CornerRadius = UDim.new(1, 0)
+
+local slider_knob = Instance.new("Frame")
+slider_knob.Size = UDim2.fromOffset(14, 14)
+slider_knob.AnchorPoint = Vector2.new(0.5, 0.5)
+slider_knob.Position = UDim2.new(init_ratio, 0, 0.5, 0)
+slider_knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+slider_knob.BorderSizePixel = 0
+slider_knob.ZIndex = 4
+slider_knob.Parent = slider_track
+Instance.new("UICorner", slider_knob).CornerRadius = UDim.new(1, 0)
+
+local key_row = Instance.new("Frame")
+key_row.Size = UDim2.new(1, -16, 0, 24)
+key_row.Position = UDim2.fromOffset(8, 56)
+key_row.BackgroundTransparency = 1
+key_row.Parent = fov_panel
+
+local function format_bind_name(bind)
+	if bind == "MB4" or bind == "MB5" then
+		return bind
+	end
+	if typeof(bind) == "EnumItem" then
+		local n = string.lower(bind.Name)
+		if string.find(n, "button4", 1, true) or string.find(n, "xbutton1", 1, true) then
+			return "MB4"
+		end
+		if string.find(n, "button5", 1, true) or string.find(n, "xbutton2", 1, true) then
+			return "MB5"
+		end
+		if bind.Name == "MouseButton1" then return "LMB" end
+		if bind.Name == "MouseButton2" then return "RMB" end
+		if bind.Name == "MouseButton3" then return "MMB" end
+		return bind.Name
+	end
+	return tostring(bind)
+end
+
+local key_status_lbl = Instance.new("TextLabel")
+key_status_lbl.Size = UDim2.new(1, -120, 1, 0)
+key_status_lbl.Position = UDim2.fromOffset(2, 0)
+key_status_lbl.BackgroundTransparency = 1
+key_status_lbl.Text = "Lock: " .. format_bind_name(config.key)
+key_status_lbl.TextColor3 = Color3.fromRGB(190, 220, 245)
+key_status_lbl.Font = Enum.Font.GothamBold
+key_status_lbl.TextSize = 10.5
+key_status_lbl.TextXAlignment = Enum.TextXAlignment.Left
+key_status_lbl.TextTruncate = Enum.TextTruncate.AtEnd
+key_status_lbl.Parent = key_row
+
+local bind_key_btn = Instance.new("TextButton")
+bind_key_btn.Size = UDim2.fromOffset(44, 22)
+bind_key_btn.Position = UDim2.new(1, -116, 0, 1)
+bind_key_btn.BackgroundColor3 = Color3.fromRGB(38, 46, 64)
+bind_key_btn.Text = "SET"
+bind_key_btn.TextColor3 = Color3.fromRGB(120, 235, 255)
+bind_key_btn.Font = Enum.Font.GothamBold
+bind_key_btn.TextSize = 10
+bind_key_btn.AutoButtonColor = false
+bind_key_btn.Parent = key_row
+Instance.new("UICorner", bind_key_btn).CornerRadius = UDim.new(0, 5)
+
+local mb4_btn = Instance.new("TextButton")
+mb4_btn.Size = UDim2.fromOffset(33, 22)
+mb4_btn.Position = UDim2.new(1, -68, 0, 1)
+mb4_btn.BackgroundColor3 = Color3.fromRGB(32, 36, 48)
+mb4_btn.Text = "MB4"
+mb4_btn.TextColor3 = Color3.fromRGB(220, 225, 235)
+mb4_btn.Font = Enum.Font.GothamBold
+mb4_btn.TextSize = 9.5
+mb4_btn.AutoButtonColor = false
+mb4_btn.Parent = key_row
+Instance.new("UICorner", mb4_btn).CornerRadius = UDim.new(0, 5)
+
+local mb5_btn = Instance.new("TextButton")
+mb5_btn.Size = UDim2.fromOffset(33, 22)
+mb5_btn.Position = UDim2.new(1, -33, 0, 1)
+mb5_btn.BackgroundColor3 = Color3.fromRGB(32, 36, 48)
+mb5_btn.Text = "MB5"
+mb5_btn.TextColor3 = Color3.fromRGB(220, 225, 235)
+mb5_btn.Font = Enum.Font.GothamBold
+mb5_btn.TextSize = 9.5
+mb5_btn.AutoButtonColor = false
+mb5_btn.Parent = key_row
+Instance.new("UICorner", mb5_btn).CornerRadius = UDim.new(0, 5)
+
+local hint_lbl = Instance.new("TextLabel")
+hint_lbl.Size = UDim2.new(1, -16, 0, 14)
+hint_lbl.Position = UDim2.fromOffset(8, 82)
+hint_lbl.BackgroundTransparency = 1
+hint_lbl.Text = "Click SET then press Key / MB4 / MB5"
+hint_lbl.TextColor3 = Color3.fromRGB(125, 136, 158)
+hint_lbl.Font = Enum.Font.Gotham
+hint_lbl.TextSize = 9
+hint_lbl.TextXAlignment = Enum.TextXAlignment.Left
+hint_lbl.TextTruncate = Enum.TextTruncate.AtEnd
+hint_lbl.Parent = fov_panel
+
+local function refresh_key_ui()
+	if listening_for_lock_key then
+		key_status_lbl.Text = "Press key/MB4/MB5..."
+		key_status_lbl.TextColor3 = Color3.fromRGB(255, 210, 80)
+		bind_key_btn.Text = "ESC"
+		bind_key_btn.BackgroundColor3 = Color3.fromRGB(140, 95, 25)
+	else
+		key_status_lbl.Text = "Lock: " .. format_bind_name(config.key)
+		key_status_lbl.TextColor3 = Color3.fromRGB(190, 220, 245)
+		bind_key_btn.Text = "SET"
+		bind_key_btn.BackgroundColor3 = Color3.fromRGB(38, 46, 64)
+	end
+
+	local label = format_bind_name(config.key)
+	mb4_btn.BackgroundColor3 = (label == "MB4") and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(32, 36, 48)
+	mb5_btn.BackgroundColor3 = (label == "MB5") and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(32, 36, 48)
+end
+
+local function set_lock_bind(new_bind)
+	if not new_bind then return end
+	config.key = new_bind
+	listening_for_lock_key = false
+	refresh_key_ui()
+end
+
+bind_key_btn.MouseButton1Click:Connect(function()
+	listening_for_lock_key = not listening_for_lock_key
+	refresh_key_ui()
+end)
+
+mb4_btn.MouseButton1Click:Connect(function()
+	set_lock_bind("MB4")
+end)
+
+mb5_btn.MouseButton1Click:Connect(function()
+	set_lock_bind("MB5")
+end)
+
+local function detect_side_mouse_which(input)
+	if not input then return nil end
+	local ut_str = string.lower(tostring(input.UserInputType))
+	local kc_str = string.lower(tostring(input.KeyCode))
+	if string.find(ut_str, "button4", 1, true)
+		or string.find(kc_str, "button4", 1, true)
+		or string.find(ut_str, "xbutton1", 1, true)
+		or string.find(kc_str, "xbutton1", 1, true) then
+		return 4
+	end
+	if string.find(ut_str, "button5", 1, true)
+		or string.find(kc_str, "button5", 1, true)
+		or string.find(ut_str, "xbutton2", 1, true)
+		or string.find(kc_str, "xbutton2", 1, true) then
+		return 5
+	end
+	return nil
+end
+
+local function is_side_mouse_input(input, which)
+	return detect_side_mouse_which(input) == which
+end
+
+local function is_lock_trigger(input)
+	if not input then return false end
+	local label = format_bind_name(config.key)
+	if label == "MB4" then
+		return is_side_mouse_input(input, 4)
+	elseif label == "MB5" then
+		return is_side_mouse_input(input, 5)
+	end
+
+	if typeof(config.key) == "EnumItem" then
+		if config.key.EnumType == Enum.KeyCode then
+			return input.KeyCode == config.key
+		elseif config.key.EnumType == Enum.UserInputType then
+			return input.UserInputType == config.key
+		end
+	end
+	return false
+end
+
+local function sync_fov_toggle_ui()
+	fov_toggle_btn.Text = fov_visible and "ON" or "OFF"
+	fov_toggle_btn.BackgroundColor3 = fov_visible and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(95, 32, 42)
+end
+
+local function set_fov_value(val)
+	local clamped = math.clamp(math.floor(val + 0.5), config.min_fov, config.max_fov)
+	config.fov = clamped
+	fov_title.Text = "FOV: " .. tostring(clamped)
+	local ratio = (clamped - config.min_fov) / (config.max_fov - config.min_fov)
+	slider_fill.Size = UDim2.new(ratio, 0, 1, 0)
+	slider_knob.Position = UDim2.new(ratio, 0, 0.5, 0)
+end
+
+local function update_slider_from_x(screen_x)
+	local abs_pos = slider_track.AbsolutePosition.X
+	local abs_size = slider_track.AbsoluteSize.X
+	if abs_size <= 0 then return end
+	local ratio = math.clamp((screen_x - abs_pos) / abs_size, 0, 1)
+	set_fov_value(config.min_fov + ratio * (config.max_fov - config.min_fov))
+end
+
+slider_hit_area.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging_fov = true
+		dragging_fov_panel = false
+		update_slider_from_x(input.Position.X)
+	end
+end)
+
+fov_panel.InputBegan:Connect(function(input)
+	if dragging_fov then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging_fov_panel = true
+		fov_panel_drag_offset = Vector2.new(
+			input.Position.X - fov_panel.AbsolutePosition.X,
+			input.Position.Y - fov_panel.AbsolutePosition.Y
+		)
+	end
+end)
+
+table.insert(connections, uis.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		if dragging_fov then
+			update_slider_from_x(input.Position.X)
+		elseif dragging_fov_panel and fov_panel and fov_panel.Parent then
+			fov_panel.Position = UDim2.fromOffset(
+				input.Position.X - fov_panel_drag_offset.X,
+				input.Position.Y - fov_panel_drag_offset.Y
+			)
+		end
+	end
+end))
+
+table.insert(connections, uis.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging_fov = false
+		dragging_fov_panel = false
+	end
+end))
+
+-- ================= MODERN NEON SIDE UI =================
+local side_panel = Instance.new("Frame")
+side_panel.Name = "TargetListPanel"
+side_panel.Size = UDim2.fromOffset(245, 360)
+side_panel.Position = UDim2.new(1, 20, 0.5, -180)
+side_panel.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+side_panel.BackgroundTransparency = 0.08
+side_panel.BorderSizePixel = 0
+side_panel.ClipsDescendants = true
+side_panel.Active = true
+side_panel.Draggable = true
+side_panel.Parent = main_gui
+
+Instance.new("UICorner", side_panel).CornerRadius = UDim.new(0, 12)
+
+local panel_stroke = Instance.new("UIStroke", side_panel)
+panel_stroke.Thickness = 1.6
+panel_stroke.Color = Color3.fromRGB(255, 255, 255)
+panel_stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+local border_grad = Instance.new("UIGradient", panel_stroke)
+border_grad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0.0, Color3.fromRGB(0, 240, 255)),
+	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(140, 80, 255)),
+	ColorSequenceKeypoint.new(1.0, Color3.fromRGB(0, 255, 160))
+})
+
+tween(side_panel, TweenInfo.new(0.55, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+	Position = UDim2.new(1, -260, 0.5, -180)
+})
+
+local top_bar = Instance.new("Frame")
+top_bar.Size = UDim2.new(1, 0, 0, 42)
+top_bar.BackgroundColor3 = Color3.fromRGB(24, 27, 36)
+top_bar.BorderSizePixel = 0
+top_bar.Parent = side_panel
+Instance.new("UICorner", top_bar).CornerRadius = UDim.new(0, 12)
+
+local top_fix = Instance.new("Frame")
+top_fix.Size = UDim2.new(1, 0, 0, 12)
+top_fix.Position = UDim2.new(0, 0, 1, -12)
+top_fix.BackgroundColor3 = Color3.fromRGB(24, 27, 36)
+top_fix.BorderSizePixel = 0
+top_fix.Parent = top_bar
+
+local status_dot = Instance.new("Frame")
+status_dot.Size = UDim2.fromOffset(8, 8)
+status_dot.Position = UDim2.fromOffset(12, 17)
+status_dot.BackgroundColor3 = Color3.fromRGB(0, 255, 160)
+status_dot.BorderSizePixel = 0
+status_dot.Parent = top_bar
+Instance.new("UICorner", status_dot).CornerRadius = UDim.new(1, 0)
+
+local header = Instance.new("TextLabel")
+header.Size = UDim2.new(1, -118, 1, 0)
+header.Position = UDim2.fromOffset(25, 0)
+header.BackgroundTransparency = 1
+header.Text = "CAMLOCK UI"
+header.TextColor3 = Color3.fromRGB(245, 247, 255)
+header.Font = Enum.Font.GothamBold
+header.TextSize = 12
+header.TextXAlignment = Enum.TextXAlignment.Left
+header.Parent = top_bar
+
+local function style_top_btn(btn, base_clr, hover_clr)
+	btn.BackgroundColor3 = base_clr
+	btn.AutoButtonColor = false
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+	btn.MouseEnter:Connect(function()
+		tween(btn, TweenInfo.new(0.18), { BackgroundColor3 = hover_clr })
+	end)
+	btn.MouseLeave:Connect(function()
+		tween(btn, TweenInfo.new(0.18), { BackgroundColor3 = base_clr })
+	end)
+end
+
+local clear_btn = Instance.new("TextButton")
+clear_btn.Size = UDim2.fromOffset(34, 24)
+clear_btn.Position = UDim2.new(1, -92, 0.5, -12)
+clear_btn.Text = "CLR"
+clear_btn.TextColor3 = Color3.fromRGB(220, 230, 245)
+clear_btn.Font = Enum.Font.GothamBold
+clear_btn.TextSize = 10
+clear_btn.Parent = top_bar
+style_top_btn(clear_btn, Color3.fromRGB(38, 43, 56), Color3.fromRGB(58, 66, 85))
+
+local collapse_btn = Instance.new("TextButton")
+collapse_btn.Size = UDim2.fromOffset(24, 24)
+collapse_btn.Position = UDim2.new(1, -54, 0.5, -12)
+collapse_btn.Text = "–"
+collapse_btn.TextColor3 = Color3.fromRGB(230, 235, 245)
+collapse_btn.Font = Enum.Font.GothamBold
+collapse_btn.TextSize = 14
+collapse_btn.Parent = top_bar
+style_top_btn(collapse_btn, Color3.fromRGB(38, 43, 56), Color3.fromRGB(58, 66, 85))
+
+local close_btn = Instance.new("TextButton")
+close_btn.Size = UDim2.fromOffset(24, 24)
+close_btn.Position = UDim2.new(1, -26, 0.5, -12)
+close_btn.Text = "✕"
+close_btn.TextColor3 = Color3.fromRGB(255, 235, 235)
+close_btn.Font = Enum.Font.GothamBold
+close_btn.TextSize = 11
+close_btn.Parent = top_bar
+style_top_btn(close_btn, Color3.fromRGB(175, 42, 62), Color3.fromRGB(230, 55, 80))
+
+local search_box = Instance.new("TextBox")
+search_box.Size = UDim2.new(1, -20, 0, 28)
+search_box.Position = UDim2.fromOffset(10, 48)
+search_box.BackgroundColor3 = Color3.fromRGB(24, 27, 35)
+search_box.PlaceholderText = "🔍 ค้นหาชื่อผู้เล่น..."
+search_box.PlaceholderColor3 = Color3.fromRGB(120, 128, 145)
+search_box.Text = ""
+search_box.TextColor3 = Color3.fromRGB(240, 244, 255)
+search_box.Font = Enum.Font.Gotham
+search_box.TextSize = 12
+search_box.TextXAlignment = Enum.TextXAlignment.Left
+search_box.ClearTextOnFocus = false
+search_box.Parent = side_panel
+Instance.new("UICorner", search_box).CornerRadius = UDim.new(0, 7)
+
+local search_pad = Instance.new("UIPadding", search_box)
+search_pad.PaddingLeft = UDim.new(0, 10)
+search_pad.PaddingRight = UDim.new(0, 10)
+
+local search_stroke = Instance.new("UIStroke", search_box)
+search_stroke.Color = Color3.fromRGB(45, 50, 65)
+search_stroke.Thickness = 1
+
+search_box.Focused:Connect(function()
+	tween(search_stroke, TweenInfo.new(0.2), { Color = Color3.fromRGB(0, 220, 255) })
+end)
+search_box.FocusLost:Connect(function()
+	tween(search_stroke, TweenInfo.new(0.2), { Color = Color3.fromRGB(45, 50, 65) })
+end)
+
+local sub_info = Instance.new("TextLabel")
+sub_info.Size = UDim2.new(1, -20, 0, 18)
+sub_info.Position = UDim2.fromOffset(12, 80)
+sub_info.BackgroundTransparency = 1
+sub_info.Text = "เลือกแล้ว: 0 คน (ล็อกทุกคน)"
+sub_info.TextColor3 = Color3.fromRGB(145, 155, 175)
+sub_info.Font = Enum.Font.GothamMedium
+sub_info.TextSize = 11
+sub_info.TextXAlignment = Enum.TextXAlignment.Left
+sub_info.Parent = side_panel
+
+local scroll = Instance.new("ScrollingFrame")
+scroll.Size = UDim2.new(1, -16, 1, -110)
+scroll.Position = UDim2.fromOffset(8, 102)
+scroll.BackgroundColor3 = Color3.fromRGB(12, 14, 19)
+scroll.BackgroundTransparency = 0.25
+scroll.BorderSizePixel = 0
+scroll.ScrollBarThickness = 3
+scroll.ScrollBarImageColor3 = Color3.fromRGB(0, 220, 255)
+scroll.CanvasSize = UDim2.fromOffset(0, 0)
+scroll.Parent = side_panel
+Instance.new("UICorner", scroll).CornerRadius = UDim.new(0, 8)
+
+local scroll_pad = Instance.new("UIPadding", scroll)
+scroll_pad.PaddingTop = UDim.new(0, 5)
+scroll_pad.PaddingBottom = UDim.new(0, 5)
+scroll_pad.PaddingLeft = UDim.new(0, 5)
+scroll_pad.PaddingRight = UDim.new(0, 5)
+
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 5)
+layout.SortOrder = Enum.SortOrder.Name
+layout.Parent = scroll
+
+local function update_selected_count()
+	local count = 0
+	for _ in pairs(selected_names) do
+		count += 1
+	end
+	if count > 0 then
+		sub_info.Text = "เลือกเป้าหมาย: " .. count .. " คน"
+		tween(sub_info, TweenInfo.new(0.2), { TextColor3 = Color3.fromRGB(0, 255, 170) })
+	else
+		sub_info.Text = "เลือกแล้ว: 0 คน (ล็อกทุกคน)"
+		tween(sub_info, TweenInfo.new(0.2), { TextColor3 = Color3.fromRGB(145, 155, 175) })
+	end
+end
+
+local function refresh_player_list()
+	for _, child in ipairs(scroll:GetChildren()) do
+		if child:IsA("TextButton") then
+			child:Destroy()
+		end
+	end
+
+	local q = string.lower(search_query)
+
+	for _, plr in ipairs(plrs:GetPlayers()) do
+		if plr ~= lp then
+			local match_name = string.find(string.lower(plr.Name), q, 1, true)
+			local match_disp = string.find(string.lower(plr.DisplayName), q, 1, true)
+			if q == "" or match_name or match_disp then
+				local is_sel = selected_names[plr.Name] == true
+
+				local item = Instance.new("TextButton")
+				item.Name = plr.Name
+				item.Size = UDim2.new(1, -4, 0, 32)
+				item.BackgroundColor3 = is_sel and Color3.fromRGB(18, 62, 48) or Color3.fromRGB(24, 27, 36)
+				item.Text = ""
+				item.AutoButtonColor = false
+				item.Parent = scroll
+				Instance.new("UICorner", item).CornerRadius = UDim.new(0, 7)
+
+				local item_stroke = Instance.new("UIStroke", item)
+				item_stroke.Thickness = 1
+				item_stroke.Color = is_sel and Color3.fromRGB(0, 255, 160) or Color3.fromRGB(38, 42, 55)
+
+				local accent_bar = Instance.new("Frame", item)
+				accent_bar.Size = UDim2.new(0, 3, 0.6, 0)
+				accent_bar.Position = UDim2.new(0, 5, 0.2, 0)
+				accent_bar.BackgroundColor3 = is_sel and Color3.fromRGB(0, 255, 160) or Color3.fromRGB(70, 78, 98)
+				accent_bar.BorderSizePixel = 0
+				Instance.new("UICorner", accent_bar).CornerRadius = UDim.new(1, 0)
+
+				local name_lbl = Instance.new("TextLabel", item)
+				name_lbl.Size = UDim2.new(1, -36, 1, 0)
+				name_lbl.Position = UDim2.fromOffset(14, 0)
+				name_lbl.BackgroundTransparency = 1
+				name_lbl.Text = plr.DisplayName ~= plr.Name and (plr.DisplayName .. " (@" .. plr.Name .. ")") or plr.Name
+				name_lbl.TextTruncate = Enum.TextTruncate.AtEnd
+				name_lbl.TextColor3 = is_sel and Color3.fromRGB(230, 255, 245) or Color3.fromRGB(210, 216, 230)
+				name_lbl.Font = is_sel and Enum.Font.GothamBold or Enum.Font.GothamSemibold
+				name_lbl.TextSize = 11.5
+				name_lbl.TextXAlignment = Enum.TextXAlignment.Left
+
+				local badge = Instance.new("TextLabel", item)
+				badge.Size = UDim2.fromOffset(22, 22)
+				badge.Position = UDim2.new(1, -26, 0.5, -11)
+				badge.BackgroundTransparency = 1
+				badge.Text = is_sel and "✓" or "+"
+				badge.TextColor3 = is_sel and Color3.fromRGB(0, 255, 160) or Color3.fromRGB(120, 130, 150)
+				badge.Font = Enum.Font.GothamBold
+				badge.TextSize = 13
+
+				item.MouseEnter:Connect(function()
+					tween(item, TweenInfo.new(0.15), {
+						BackgroundColor3 = is_sel and Color3.fromRGB(24, 78, 60) or Color3.fromRGB(32, 36, 48)
+					})
+					tween(name_lbl, TweenInfo.new(0.15), { Position = UDim2.fromOffset(17, 0) })
+				end)
+
+				item.MouseLeave:Connect(function()
+					tween(item, TweenInfo.new(0.15), {
+						BackgroundColor3 = is_sel and Color3.fromRGB(18, 62, 48) or Color3.fromRGB(24, 27, 36)
+					})
+					tween(name_lbl, TweenInfo.new(0.15), { Position = UDim2.fromOffset(14, 0) })
+				end)
+
+				item.MouseButton1Click:Connect(function()
+					if selected_names[plr.Name] then
+						selected_names[plr.Name] = nil
+					else
+						selected_names[plr.Name] = true
+					end
+					update_selected_count()
+					refresh_player_list()
+				end)
+			end
+		end
+	end
+
+	scroll.CanvasSize = UDim2.fromOffset(0, layout.AbsoluteContentSize.Y + 12)
+end
+
+search_box:GetPropertyChangedSignal("Text"):Connect(function()
+	search_query = search_box.Text
+	refresh_player_list()
+end)
+
+local collapsed = false
+collapse_btn.MouseButton1Click:Connect(function()
+	if is_closing_ui then return end
+	collapsed = not collapsed
+	collapse_btn.Text = collapsed and "+" or "–"
+	tween(side_panel, TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+		Size = collapsed and UDim2.fromOffset(245, 42) or UDim2.fromOffset(245, 360)
+	})
+end)
+
+clear_btn.MouseButton1Click:Connect(function()
+	table.clear(selected_names)
+	search_box.Text = ""
+	search_query = ""
+	update_selected_count()
+	refresh_player_list()
+end)
+
+-- ================= WALL CHECK (RAYCAST) =================
+local ray_params = RaycastParams.new()
+ray_params.FilterType = Enum.RaycastFilterType.Exclude
+ray_params.IgnoreWater = true
+
+local function is_visible_to_camera(target_part)
+	if not config.wall_check then return true end
+	local cam = get_cam()
+	if not cam or not target_part then return false end
+
+	local target_char = target_part.Parent
+	local ignore_list = { cam }
+	if lp.Character then
+		table.insert(ignore_list, lp.Character)
+	end
+	if target_char then
+		table.insert(ignore_list, target_char)
+	end
+	ray_params.FilterDescendantsInstances = ignore_list
+
+	local origin = cam.CFrame.Position
+	local direction = target_part.Position - origin
+
+	for _ = 1, 5 do
+		local result = workspace:Raycast(origin, direction, ray_params)
+		if not result then
+			return true
+		end
+
+		local hit = result.Instance
+		if hit and (not hit.CanCollide or hit.Transparency >= 0.95) then
+			table.insert(ignore_list, hit)
+			ray_params.FilterDescendantsInstances = ignore_list
+		else
+			return false
+		end
+	end
+
+	return false
+end
+
+-- ================= FOV & CAMLOCK LOGIC =================
+local function set_fov_visible(state)
+	fov_visible = state
+	sync_fov_toggle_ui()
+	if circle then
+		pcall(function() circle.Visible = fov_visible end)
+	end
+	if fallback_frame then
+		fallback_frame.Visible = fov_visible
+	end
+end
+
+fov_toggle_btn.MouseButton1Click:Connect(function()
+	set_fov_visible(not fov_visible)
+end)
+
+local function update_fov_visual(pos, color)
+	if circle then
+		pcall(function()
+			circle.Visible = fov_visible
+			circle.Radius = config.fov
+			circle.Thickness = config.thick
+			circle.Position = pos
+			circle.Color = color
+		end)
+	end
+	if fallback_frame and fallback_stroke then
+		fallback_frame.Visible = fov_visible
+		fallback_frame.Size = UDim2.fromOffset(config.fov * 2, config.fov * 2)
+		fallback_frame.Position = UDim2.fromOffset(pos.X, pos.Y)
+		fallback_stroke.Thickness = config.thick
+		fallback_stroke.Color = color
+	end
+end
+
+local function notify(title, msg)
+	pcall(function()
+		sg:SetCore("SendNotification", {
+			Title = title,
+			Text = msg,
+			Duration = 2
+		})
+	end)
+end
+
+local function remove_highlight()
+	if highlight then
+		pcall(function() highlight:Destroy() end)
+		highlight = nil
+	end
+end
+
+local function create_highlight(char)
+	remove_highlight()
+	if not char then return end
+
+	local hl = Instance.new("Highlight")
+	hl.Name = "CamlockHighlight"
+	hl.Adornee = char
+	hl.FillColor = config.highlight_fill
+	hl.FillTransparency = 0.75
+	hl.OutlineColor = config.highlight_clr
+	hl.OutlineTransparency = 0
+	hl.Parent = char
+	highlight = hl
+end
+
+local function is_valid_char(char)
+	if not char or not char.Parent then return false end
+	local part = char:FindFirstChild(config.part)
+	if not part or not part:IsA("BasePart") then return false end
+
+	if config.unlock_on_death then
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if hum and hum.Health <= 0 then
+			return false
+		end
+	end
+	return true
+end
+
+local function has_any_selected()
+	for _ in pairs(selected_names) do
+		return true
+	end
+	return false
+end
+
+local function get_closest()
+	local cam = get_cam()
+	if not cam then return nil end
+
+	local dist = config.fov
+	local temp_target = nil
+	local origin = get_fov_center()
+	local filter_active = has_any_selected()
+
+	for _, v in ipairs(plrs:GetPlayers()) do
+		if v ~= lp and is_valid_char(v.Character) then
+			if (not filter_active) or selected_names[v.Name] then
+				local target_part = v.Character[config.part]
+				local pos, vis = cam:WorldToViewportPoint(target_part.Position)
+				if vis and pos.Z > 0 then
+					local mag = (Vector2.new(pos.X, pos.Y) - origin).Magnitude
+					if mag < dist and is_visible_to_camera(target_part) then
+						dist = mag
+						temp_target = target_part
+					end
+				end
+			end
+		end
+	end
+
+	return temp_target
+end
+
+local function unlock_target(silent)
+	target = nil
+	remove_highlight()
+	if status_dot and status_dot.Parent then
+		status_dot.BackgroundColor3 = Color3.fromRGB(0, 255, 160)
+	end
+	if not silent then
+		notify("Camlock", "Unlocked")
+	end
+end
+
+local function toggle_side_ui()
+	if is_closing_ui or not side_panel or not side_panel.Parent then return end
+	side_ui_visible = not side_ui_visible
+	if side_ui_visible then
+		side_panel.Visible = true
+		tween(side_panel, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+			Position = UDim2.new(1, -260, side_panel.Position.Y.Scale, side_panel.Position.Y.Offset)
+		})
+	else
+		local hide_tween = tween(side_panel, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {
+			Position = UDim2.new(1, 30, side_panel.Position.Y.Scale, side_panel.Position.Y.Offset)
+		})
+		hide_tween.Completed:Once(function()
+			if not side_ui_visible and side_panel and side_panel.Parent then
+				side_panel.Visible = false
+			end
+		end)
+	end
+end
+
+local function close_side_ui()
+	if is_closing_ui then return end
+	is_closing_ui = true
+	side_ui_visible = false
+	unlock_target(true)
+	if side_panel and side_panel.Parent then
+		local out_tween = tween(side_panel, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {
+			Position = UDim2.new(1, 30, side_panel.Position.Y.Scale, side_panel.Position.Y.Offset),
+			BackgroundTransparency = 1
+		})
+		out_tween.Completed:Once(function()
+			if side_panel and side_panel.Parent then
+				side_panel:Destroy()
+			end
+		end)
+	end
+end
+
+close_btn.MouseButton1Click:Connect(close_side_ui)
+
+table.insert(connections, plrs.PlayerAdded:Connect(function()
+	task.wait(0.15)
+	if not is_closing_ui then
+		refresh_player_list()
+	end
+end))
+
+table.insert(connections, plrs.PlayerRemoving:Connect(function(plr)
+	selected_names[plr.Name] = nil
+	update_selected_count()
+	if not is_closing_ui then
+		refresh_player_list()
+	end
+end))
+
+refresh_player_list()
+update_selected_count()
+refresh_key_ui()
+
+local function handle_lock_press()
+	if not config.enabled then return end
+	if target then
+		unlock_target(false)
+	else
+		local found = get_closest()
+		if found then
+			target = found
+			local char = target.Parent
+			create_highlight(char)
+			if status_dot and status_dot.Parent then
+				status_dot.BackgroundColor3 = Color3.fromRGB(255, 70, 95)
+			end
+			local plr = plrs:GetPlayerFromCharacter(char)
+			notify("Camlock", "Locked onto: " .. (plr and plr.Name or char.Name))
+		end
+	end
+end
+
+local function handle_side_mouse_event(which)
+	if listening_for_lock_key then
+		local chosen = (which == 4) and "MB4" or "MB5"
+		set_lock_bind(chosen)
+		notify("Camlock", "Bound lock key to " .. chosen)
+		return
+	end
+	if not config.enabled then return end
+	local bound_label = format_bind_name(config.key)
+	if (which == 4 and bound_label == "MB4") or (which == 5 and bound_label == "MB5") then
+		handle_lock_press()
+	end
+end
+
+table.insert(connections, uis.InputBegan:Connect(function(input, gpe)
+	local side_which = detect_side_mouse_which(input)
+	if side_which then
+		handle_side_mouse_event(side_which)
+		return
+	end
+
+	if listening_for_lock_key then
+		if input.KeyCode == Enum.KeyCode.Escape then
+			listening_for_lock_key = false
+			refresh_key_ui()
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseButton3 then
+			set_lock_bind(Enum.UserInputType.MouseButton3)
+			notify("Camlock", "Bound lock key to MMB")
+			return
+		elseif input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.Unknown then
+			set_lock_bind(input.KeyCode)
+			notify("Camlock", "Bound lock key to " .. input.KeyCode.Name)
+			return
+		end
+	end
+
+	if gpe then return end
+
+	if input.KeyCode == config.toggle_ui_key then
+		toggle_side_ui()
+		return
+	end
+
+	if not config.enabled then return end
+
+	if is_lock_trigger(input) then
+		handle_lock_press()
+	elseif input.KeyCode == config.toggle_fov_key then
+		set_fov_visible(not fov_visible)
+		notify("FOV Circle", fov_visible and "Visible" or "Hidden")
+	end
+end))
+
+local last_mb4_down = false
+local last_mb5_down = false
+
+local function poll_extra_mouse_buttons()
+	local mb4_down = false
+	local mb5_down = false
+
+	if uis.GetMouseButtonsPressed then
+		local ok, pressed = pcall(function()
+			return uis:GetMouseButtonsPressed()
+		end)
+		if ok and type(pressed) == "table" then
+			for _, item in ipairs(pressed) do
+				local w = detect_side_mouse_which(item)
+				if w == 4 then
+					mb4_down = true
+				elseif w == 5 then
+					mb5_down = true
+				end
+			end
+		end
+	end
+
+	if mb4_down and not last_mb4_down then
+		handle_side_mouse_event(4)
+	end
+	if mb5_down and not last_mb5_down then
+		handle_side_mouse_event(5)
+	end
+
+	last_mb4_down = mb4_down
+	last_mb5_down = mb5_down
+end
+
+local rot = 0
+table.insert(connections, rs.RenderStepped:Connect(function(dt)
+	poll_extra_mouse_buttons()
+
+	if border_grad and border_grad.Parent then
+		rot = (rot + dt * 90) % 360
+		border_grad.Rotation = rot
+	end
+
+	local origin = get_fov_center()
+	local closest = config.enabled and get_closest() or nil
+
+	update_fov_visual(origin, closest and config.target_clr or config.idle_clr)
+
+	if not config.enabled then return end
+
+	if target and is_valid_char(target.Parent) then
+		if config.unlock_behind_wall and not is_visible_to_camera(target) then
+			unlock_target(true)
+			return
+		end
+
+		local cam = get_cam()
+		if cam then
+			local lock_pos = target.Position + Vector3.new(0, config.y_offset, 0)
+			cam.CFrame = CFrame.new(cam.CFrame.Position, lock_pos)
+		end
+
+		if not target.Parent:FindFirstChild("CamlockHighlight") then
+			create_highlight(target.Parent)
+		end
+	elseif target then
+		unlock_target(true)
+	end
+end))
+
+env._DahoodCamlockCleanup = function()
+	for _, conn in ipairs(connections) do
+		pcall(function() conn:Disconnect() end)
+	end
+	table.clear(connections)
+	remove_highlight()
+	if circle then
+		pcall(function() circle:Remove() end)
+		circle = nil
+	end
+	if main_gui then
+		pcall(function() main_gui:Destroy() end)
+		main_gui = nil
+		fallback_frame = nil
+	end
+end
