@@ -3,17 +3,30 @@ local rs = game:GetService("RunService")
 local uis = game:GetService("UserInputService")
 local sg = game:GetService("StarterGui")
 local ts = game:GetService("TweenService")
-local lp = plrs.LocalPlayer
+local lp = plrs.LocalPlayer or plrs.PlayerAdded:Wait()
 
 local env = (getgenv and getgenv()) or _G
 if env._DahoodCamlockCleanup then
 	pcall(env._DahoodCamlockCleanup)
 end
 
+local function safe_keycode(name, fallback)
+	local ok, enum_item = pcall(function()
+		return Enum.KeyCode[name]
+	end)
+	if ok and typeof(enum_item) == "EnumItem" then
+		return enum_item
+	end
+	return fallback
+end
+
+local fn_keycode = safe_keycode("Function", Enum.KeyCode.F5)
+
 local config = {
 	enabled = true,
 	key = Enum.KeyCode.C,
-	toggle_fov_key = Enum.KeyCode.F5,
+	toggle_fov_ui_key = fn_keycode,
+	fallback_fov_ui_key = Enum.KeyCode.F5,
 	toggle_ui_key = Enum.KeyCode.Insert,
 	part = "Head",
 	y_offset = -0.2,
@@ -35,6 +48,7 @@ local config = {
 local target = nil
 local highlight = nil
 local fov_visible = true
+local fov_ui_visible = true
 local side_ui_visible = true
 local connections = {}
 local selected_names = {}
@@ -101,11 +115,22 @@ main_gui.IgnoreGuiInset = true
 main_gui.DisplayOrder = 999999
 main_gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 
-local gui_parent_ok = pcall(function()
-	main_gui.Parent = gethui and gethui() or lp:WaitForChild("PlayerGui")
-end)
+local gui_parent_ok = false
+if type(gethui) == "function" then
+	gui_parent_ok = pcall(function()
+		local hui = gethui()
+		if hui then
+			main_gui.Parent = hui
+		else
+			error("no hui")
+		end
+	end)
+end
 if not gui_parent_ok then
-	main_gui.Parent = lp:WaitForChild("PlayerGui")
+	local pgui = lp:FindFirstChildOfClass("PlayerGui") or lp:WaitForChild("PlayerGui", 5)
+	if pgui then
+		main_gui.Parent = pgui
+	end
 end
 
 if not use_drawing then
@@ -139,6 +164,7 @@ fov_panel.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
 fov_panel.BackgroundTransparency = 0.08
 fov_panel.BorderSizePixel = 0
 fov_panel.Active = true
+fov_panel.Visible = fov_ui_visible
 fov_panel.Parent = main_gui
 Instance.new("UICorner", fov_panel).CornerRadius = UDim.new(0, 10)
 
@@ -288,7 +314,7 @@ local hint_lbl = Instance.new("TextLabel")
 hint_lbl.Size = UDim2.new(1, -16, 0, 14)
 hint_lbl.Position = UDim2.fromOffset(8, 82)
 hint_lbl.BackgroundTransparency = 1
-hint_lbl.Text = "Click SET then press Key / MB4 / MB5"
+hint_lbl.Text = "Fn / F5: Toggle FOV UI"
 hint_lbl.TextColor3 = Color3.fromRGB(125, 136, 158)
 hint_lbl.Font = Enum.Font.Gotham
 hint_lbl.TextSize = 9
@@ -754,8 +780,10 @@ local function is_visible_to_camera(target_part)
 	local direction = target_part.Position - origin
 
 	for _ = 1, 5 do
-		local result = workspace:Raycast(origin, direction, ray_params)
-		if not result then
+		local ok, result = pcall(function()
+			return workspace:Raycast(origin, direction, ray_params)
+		end)
+		if not ok or not result then
 			return true
 		end
 
@@ -780,6 +808,13 @@ local function set_fov_visible(state)
 	end
 	if fallback_frame then
 		fallback_frame.Visible = fov_visible
+	end
+end
+
+local function toggle_fov_ui()
+	fov_ui_visible = not fov_ui_visible
+	if fov_panel and fov_panel.Parent then
+		fov_panel.Visible = fov_ui_visible
 	end
 end
 
@@ -827,15 +862,17 @@ local function create_highlight(char)
 	remove_highlight()
 	if not char then return end
 
-	local hl = Instance.new("Highlight")
-	hl.Name = "CamlockHighlight"
-	hl.Adornee = char
-	hl.FillColor = config.highlight_fill
-	hl.FillTransparency = 0.75
-	hl.OutlineColor = config.highlight_clr
-	hl.OutlineTransparency = 0
-	hl.Parent = char
-	highlight = hl
+	pcall(function()
+		local hl = Instance.new("Highlight")
+		hl.Name = "CamlockHighlight"
+		hl.Adornee = char
+		hl.FillColor = config.highlight_fill
+		hl.FillTransparency = 0.75
+		hl.OutlineColor = config.highlight_clr
+		hl.OutlineTransparency = 0
+		hl.Parent = char
+		highlight = hl
+	end)
 end
 
 local function is_valid_char(char)
@@ -990,6 +1027,18 @@ local function handle_side_mouse_event(which)
 	end
 end
 
+local function is_fn_toggle_input(input)
+	if not input then return false end
+	if input.KeyCode == config.toggle_fov_ui_key or input.KeyCode == config.fallback_fov_ui_key then
+		return true
+	end
+	local kc_name = string.lower(tostring(input.KeyCode))
+	if string.find(kc_name, "function", 1, true) then
+		return true
+	end
+	return false
+end
+
 table.insert(connections, uis.InputBegan:Connect(function(input, gpe)
 	local side_which = detect_side_mouse_which(input)
 	if side_which then
@@ -1014,6 +1063,12 @@ table.insert(connections, uis.InputBegan:Connect(function(input, gpe)
 		end
 	end
 
+	if is_fn_toggle_input(input) then
+		toggle_fov_ui()
+		notify("FOV UI", fov_ui_visible and "Shown" or "Hidden")
+		return
+	end
+
 	if gpe then return end
 
 	if input.KeyCode == config.toggle_ui_key then
@@ -1025,9 +1080,6 @@ table.insert(connections, uis.InputBegan:Connect(function(input, gpe)
 
 	if is_lock_trigger(input) then
 		handle_lock_press()
-	elseif input.KeyCode == config.toggle_fov_key then
-		set_fov_visible(not fov_visible)
-		notify("FOV Circle", fov_visible and "Visible" or "Hidden")
 	end
 end))
 
@@ -1067,7 +1119,7 @@ end
 
 local rot = 0
 table.insert(connections, rs.RenderStepped:Connect(function(dt)
-	poll_extra_mouse_buttons()
+	pcall(poll_extra_mouse_buttons)
 
 	if border_grad and border_grad.Parent then
 		rot = (rot + dt * 90) % 360
@@ -1117,3 +1169,5 @@ env._DahoodCamlockCleanup = function()
 		fallback_frame = nil
 	end
 end
+
+notify("Camlock", "Script Loaded")
