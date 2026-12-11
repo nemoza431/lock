@@ -12,7 +12,7 @@ end
 
 local config = {
 	enabled = true,
-	key = Enum.KeyCode.V,
+	key = Enum.KeyCode.C,
 	toggle_fov_key = Enum.KeyCode.F5,
 	toggle_ui_key = Enum.KeyCode.Insert,
 	part = "Head",
