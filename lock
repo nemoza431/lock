@@ -6,6 +6,9 @@ local ts = game:GetService("TweenService")
 local lp = plrs.LocalPlayer or plrs.PlayerAdded:Wait()
 
 local env = (getgenv and getgenv()) or _G
+if env._NemozaCamlockCleanup then
+	pcall(env._NemozaCamlockCleanup)
+end
 if env._DahoodCamlockCleanup then
 	pcall(env._DahoodCamlockCleanup)
 end
@@ -40,16 +43,19 @@ local config = {
 	max_dist = 1000,
 	min_dist = 50,
 	max_dist_limit = 5000,
+	smooth = 8.5, -- ยิ่งมากยิ่งเนียนนุ่ม / ค่าน้อยยิ่งล็อกไว
+	min_smooth = 1.0,
+	max_smooth = 25.0,
 	thick = 1.5,
-	idle_clr = Color3.fromRGB(255, 65, 85),
-	target_clr = Color3.fromRGB(0, 255, 150),
-	highlight_clr = Color3.fromRGB(0, 255, 150),
-	highlight_fill = Color3.fromRGB(0, 255, 150),
-	lock_box_clr = Color3.fromRGB(0, 255, 160),
-	esp_clr = Color3.fromRGB(0, 210, 255),
+	idle_clr = Color3.fromRGB(255, 70, 95),
+	target_clr = Color3.fromRGB(0, 255, 170),
+	highlight_clr = Color3.fromRGB(0, 255, 170),
+	highlight_fill = Color3.fromRGB(0, 255, 170),
+	lock_box_clr = Color3.fromRGB(0, 245, 255),
+	esp_clr = Color3.fromRGB(0, 215, 255),
 	esp_fill = Color3.fromRGB(0, 170, 255),
 	unlock_on_death = true,
-	center_fov = true,
+	center_fov = false, -- เริ่มต้นให้ปรับ FOV ตามเมาส์ (กดปุ่มสลับเป็นกลางจอได้)
 	wall_check = false,
 	unlock_behind_wall = false,
 	force_screen_gui_fov = true
@@ -72,6 +78,7 @@ local search_query = ""
 local is_closing_ui = false
 local dragging_fov = false
 local dragging_dist = false
+local dragging_smooth = false
 local dragging_fov_panel = false
 local fov_panel_drag_offset = Vector2.zero
 local dragging_esp_pill = false
@@ -128,7 +135,7 @@ if use_drawing then
 end
 
 local main_gui = Instance.new("ScreenGui")
-main_gui.Name = "CamlockSystemGui"
+main_gui.Name = "NemozaCamlockGui"
 main_gui.ResetOnSpawn = false
 main_gui.IgnoreGuiInset = true
 main_gui.DisplayOrder = 999999
@@ -154,7 +161,7 @@ end
 
 if not use_drawing then
 	fallback_frame = Instance.new("Frame")
-	fallback_frame.Name = "FovCircle"
+	fallback_frame.Name = "NemozaFovCircle"
 	fallback_frame.AnchorPoint = Vector2.new(0.5, 0.5)
 	fallback_frame.Size = UDim2.fromOffset(config.fov * 2, config.fov * 2)
 	fallback_frame.Position = UDim2.fromOffset(get_fov_center().X, get_fov_center().Y)
@@ -174,49 +181,56 @@ if not use_drawing then
 	fallback_stroke.Parent = fallback_frame
 end
 
--- ================= MINI COMPACT COLLAPSIBLE & DRAGGABLE PILL =================
-local PILL_EXPANDED_W = 282
+-- ================= NEMOZA MINI COMPACT PILL =================
+local PILL_EXPANDED_W = 286
 local PILL_COLLAPSED_W = 46
 
 local esp_pill = Instance.new("Frame")
-esp_pill.Name = "MiniEspPill"
-esp_pill.Size = UDim2.fromOffset(PILL_EXPANDED_W, 30)
+esp_pill.Name = "NemozaMiniPill"
+esp_pill.Size = UDim2.fromOffset(PILL_EXPANDED_W, 32)
 esp_pill.Position = UDim2.fromOffset(16, 16)
-esp_pill.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
-esp_pill.BackgroundTransparency = 0.08
+esp_pill.BackgroundColor3 = Color3.fromRGB(13, 16, 24)
+esp_pill.BackgroundTransparency = 0.06
 esp_pill.BorderSizePixel = 0
 esp_pill.ClipsDescendants = true
 esp_pill.Active = true
 esp_pill.Parent = main_gui
-Instance.new("UICorner", esp_pill).CornerRadius = UDim.new(0, 8)
+Instance.new("UICorner", esp_pill).CornerRadius = UDim.new(0, 9)
 
 local esp_pill_stroke = Instance.new("UIStroke", esp_pill)
-esp_pill_stroke.Thickness = 1.2
-esp_pill_stroke.Color = Color3.fromRGB(0, 210, 255)
+esp_pill_stroke.Thickness = 1.4
+esp_pill_stroke.Color = Color3.fromRGB(255, 255, 255)
 esp_pill_stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+local esp_pill_grad = Instance.new("UIGradient", esp_pill_stroke)
+esp_pill_grad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0.0, Color3.fromRGB(0, 240, 255)),
+	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(150, 85, 255)),
+	ColorSequenceKeypoint.new(1.0, Color3.fromRGB(0, 255, 170))
+})
 
 local pill_drag_grip = Instance.new("TextLabel")
 pill_drag_grip.Name = "DragGrip"
-pill_drag_grip.Size = UDim2.fromOffset(18, 30)
+pill_drag_grip.Size = UDim2.fromOffset(18, 32)
 pill_drag_grip.Position = UDim2.fromOffset(2, 0)
 pill_drag_grip.BackgroundTransparency = 1
 pill_drag_grip.Text = "⋮⋮"
-pill_drag_grip.TextColor3 = Color3.fromRGB(130, 145, 170)
+pill_drag_grip.TextColor3 = Color3.fromRGB(125, 225, 255)
 pill_drag_grip.Font = Enum.Font.GothamBold
 pill_drag_grip.TextSize = 11
 pill_drag_grip.Parent = esp_pill
 
 local pill_content = Instance.new("Frame")
 pill_content.Name = "PillContent"
-pill_content.Size = UDim2.fromOffset(234, 22)
-pill_content.Position = UDim2.fromOffset(20, 4)
+pill_content.Size = UDim2.fromOffset(238, 22)
+pill_content.Position = UDim2.fromOffset(20, 5)
 pill_content.BackgroundTransparency = 1
 pill_content.Parent = esp_pill
 
 local esp_btn = Instance.new("TextButton")
 esp_btn.Size = UDim2.fromOffset(40, 22)
 esp_btn.Position = UDim2.fromOffset(0, 0)
-esp_btn.BackgroundColor3 = Color3.fromRGB(24, 95, 68)
+esp_btn.BackgroundColor3 = Color3.fromRGB(20, 92, 72)
 esp_btn.Text = "ESP"
 esp_btn.TextColor3 = Color3.fromRGB(220, 255, 245)
 esp_btn.Font = Enum.Font.GothamBold
@@ -228,7 +242,7 @@ Instance.new("UICorner", esp_btn).CornerRadius = UDim.new(0, 5)
 local name_esp_btn = Instance.new("TextButton")
 name_esp_btn.Size = UDim2.fromOffset(46, 22)
 name_esp_btn.Position = UDim2.fromOffset(44, 0)
-name_esp_btn.BackgroundColor3 = Color3.fromRGB(24, 95, 68)
+name_esp_btn.BackgroundColor3 = Color3.fromRGB(20, 92, 72)
 name_esp_btn.Text = "NAME"
 name_esp_btn.TextColor3 = Color3.fromRGB(220, 255, 245)
 name_esp_btn.Font = Enum.Font.GothamBold
@@ -240,7 +254,7 @@ Instance.new("UICorner", name_esp_btn).CornerRadius = UDim.new(0, 5)
 local hl_lock_btn = Instance.new("TextButton")
 hl_lock_btn.Size = UDim2.fromOffset(34, 22)
 hl_lock_btn.Position = UDim2.fromOffset(94, 0)
-hl_lock_btn.BackgroundColor3 = Color3.fromRGB(24, 95, 68)
+hl_lock_btn.BackgroundColor3 = Color3.fromRGB(20, 92, 72)
 hl_lock_btn.Text = "HL"
 hl_lock_btn.TextColor3 = Color3.fromRGB(220, 255, 245)
 hl_lock_btn.Font = Enum.Font.GothamBold
@@ -252,7 +266,7 @@ Instance.new("UICorner", hl_lock_btn).CornerRadius = UDim.new(0, 5)
 local tag_lock_btn = Instance.new("TextButton")
 tag_lock_btn.Size = UDim2.fromOffset(40, 22)
 tag_lock_btn.Position = UDim2.fromOffset(132, 0)
-tag_lock_btn.BackgroundColor3 = Color3.fromRGB(24, 95, 68)
+tag_lock_btn.BackgroundColor3 = Color3.fromRGB(20, 92, 72)
 tag_lock_btn.Text = "TAG"
 tag_lock_btn.TextColor3 = Color3.fromRGB(220, 255, 245)
 tag_lock_btn.Font = Enum.Font.GothamBold
@@ -262,9 +276,9 @@ tag_lock_btn.Parent = pill_content
 Instance.new("UICorner", tag_lock_btn).CornerRadius = UDim.new(0, 5)
 
 local lock_quick_btn = Instance.new("TextButton")
-lock_quick_btn.Size = UDim2.fromOffset(50, 22)
+lock_quick_btn.Size = UDim2.fromOffset(54, 22)
 lock_quick_btn.Position = UDim2.fromOffset(176, 0)
-lock_quick_btn.BackgroundColor3 = Color3.fromRGB(24, 95, 68)
+lock_quick_btn.BackgroundColor3 = Color3.fromRGB(20, 92, 72)
 lock_quick_btn.Text = "LOCK"
 lock_quick_btn.TextColor3 = Color3.fromRGB(220, 255, 240)
 lock_quick_btn.Font = Enum.Font.GothamBold
@@ -277,9 +291,9 @@ local pill_toggle_btn = Instance.new("TextButton")
 pill_toggle_btn.Name = "PillCollapseBtn"
 pill_toggle_btn.Size = UDim2.fromOffset(22, 22)
 pill_toggle_btn.Position = UDim2.new(1, -26, 0.5, -11)
-pill_toggle_btn.BackgroundColor3 = Color3.fromRGB(34, 40, 54)
+pill_toggle_btn.BackgroundColor3 = Color3.fromRGB(30, 36, 52)
 pill_toggle_btn.Text = "‹"
-pill_toggle_btn.TextColor3 = Color3.fromRGB(140, 235, 255)
+pill_toggle_btn.TextColor3 = Color3.fromRGB(0, 240, 255)
 pill_toggle_btn.Font = Enum.Font.GothamBold
 pill_toggle_btn.TextSize = 14
 pill_toggle_btn.AutoButtonColor = false
@@ -293,7 +307,7 @@ pill_toggle_btn.MouseButton1Click:Connect(function()
 		pill_content.Visible = true
 	end
 	local tw = tween(esp_pill, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-		Size = UDim2.fromOffset(pill_collapsed and PILL_COLLAPSED_W or PILL_EXPANDED_W, 30)
+		Size = UDim2.fromOffset(pill_collapsed and PILL_COLLAPSED_W or PILL_EXPANDED_W, 32)
 	})
 	if pill_collapsed then
 		tw.Completed:Once(function()
@@ -304,63 +318,92 @@ pill_toggle_btn.MouseButton1Click:Connect(function()
 	end
 end)
 
--- ================= MINI FOV + DIST + KEYBIND UI =================
+-- ================= NEMOZA CONTROL PANEL (FOV + DIST + SMOOTH + BIND) =================
 local fov_panel = Instance.new("Frame")
-fov_panel.Name = "MiniFovAdjuster"
-fov_panel.Size = UDim2.fromOffset(224, 152)
-fov_panel.Position = UDim2.new(0.5, -112, 1, -172)
-fov_panel.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
-fov_panel.BackgroundTransparency = 0.08
+fov_panel.Name = "NemozaControlPanel"
+fov_panel.Size = UDim2.fromOffset(244, 206)
+fov_panel.Position = UDim2.new(0.5, -122, 1, -226)
+fov_panel.BackgroundColor3 = Color3.fromRGB(13, 16, 24)
+fov_panel.BackgroundTransparency = 0.06
 fov_panel.BorderSizePixel = 0
 fov_panel.Active = true
 fov_panel.Visible = fov_ui_visible
 fov_panel.Parent = main_gui
-Instance.new("UICorner", fov_panel).CornerRadius = UDim.new(0, 10)
+Instance.new("UICorner", fov_panel).CornerRadius = UDim.new(0, 12)
 
 local fov_stroke = Instance.new("UIStroke", fov_panel)
-fov_stroke.Thickness = 1.3
-fov_stroke.Color = Color3.fromRGB(0, 220, 255)
+fov_stroke.Thickness = 1.5
+fov_stroke.Color = Color3.fromRGB(255, 255, 255)
 fov_stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 
+local fov_grad = Instance.new("UIGradient", fov_stroke)
+fov_grad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0.0, Color3.fromRGB(0, 240, 255)),
+	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(150, 85, 255)),
+	ColorSequenceKeypoint.new(1.0, Color3.fromRGB(0, 255, 170))
+})
+
+local panel_top_strip = Instance.new("Frame")
+panel_top_strip.Size = UDim2.new(1, -24, 0, 2)
+panel_top_strip.Position = UDim2.fromOffset(12, 0)
+panel_top_strip.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+panel_top_strip.BorderSizePixel = 0
+panel_top_strip.Parent = fov_panel
+local strip_grad = Instance.new("UIGradient", panel_top_strip)
+strip_grad.Color = fov_grad.Color
+
 local fov_title = Instance.new("TextLabel")
-fov_title.Size = UDim2.new(1, -124, 0, 22)
-fov_title.Position = UDim2.fromOffset(10, 4)
+fov_title.Size = UDim2.new(0, 74, 0, 22)
+fov_title.Position = UDim2.fromOffset(10, 5)
 fov_title.BackgroundTransparency = 1
 fov_title.Text = "FOV: " .. tostring(config.fov)
-fov_title.TextColor3 = Color3.fromRGB(240, 244, 255)
+fov_title.TextColor3 = Color3.fromRGB(240, 246, 255)
 fov_title.Font = Enum.Font.GothamBold
 fov_title.TextSize = 11.5
 fov_title.TextXAlignment = Enum.TextXAlignment.Left
 fov_title.Parent = fov_panel
 
+local fov_mode_btn = Instance.new("TextButton")
+fov_mode_btn.Size = UDim2.fromOffset(66, 20)
+fov_mode_btn.Position = UDim2.new(1, -158, 0, 6)
+fov_mode_btn.BackgroundColor3 = Color3.fromRGB(26, 78, 108)
+fov_mode_btn.Text = config.center_fov and "CENTER FOV" or "MOUSE FOV"
+fov_mode_btn.TextColor3 = Color3.fromRGB(160, 245, 255)
+fov_mode_btn.Font = Enum.Font.GothamBold
+fov_mode_btn.TextSize = 9
+fov_mode_btn.AutoButtonColor = false
+fov_mode_btn.Parent = fov_panel
+Instance.new("UICorner", fov_mode_btn).CornerRadius = UDim.new(0, 5)
+
 local wall_toggle_btn = Instance.new("TextButton")
-wall_toggle_btn.Size = UDim2.fromOffset(62, 20)
-wall_toggle_btn.Position = UDim2.new(1, -116, 0, 5)
-wall_toggle_btn.BackgroundColor3 = Color3.fromRGB(24, 95, 68)
+wall_toggle_btn.Size = UDim2.fromOffset(52, 20)
+wall_toggle_btn.Position = UDim2.new(1, -88, 0, 6)
+wall_toggle_btn.BackgroundColor3 = Color3.fromRGB(20, 92, 72)
 wall_toggle_btn.Text = "ทะลุกำแพง"
 wall_toggle_btn.TextColor3 = Color3.fromRGB(220, 255, 240)
 wall_toggle_btn.Font = Enum.Font.GothamBold
-wall_toggle_btn.TextSize = 9.5
+wall_toggle_btn.TextSize = 8.8
 wall_toggle_btn.AutoButtonColor = false
 wall_toggle_btn.Parent = fov_panel
 Instance.new("UICorner", wall_toggle_btn).CornerRadius = UDim.new(0, 5)
 
 local fov_toggle_btn = Instance.new("TextButton")
-fov_toggle_btn.Size = UDim2.fromOffset(44, 20)
-fov_toggle_btn.Position = UDim2.new(1, -50, 0, 5)
-fov_toggle_btn.BackgroundColor3 = Color3.fromRGB(24, 95, 68)
-fov_toggle_btn.Text = "FOV"
+fov_toggle_btn.Size = UDim2.fromOffset(26, 20)
+fov_toggle_btn.Position = UDim2.new(1, -32, 0, 6)
+fov_toggle_btn.BackgroundColor3 = Color3.fromRGB(20, 92, 72)
+fov_toggle_btn.Text = "วง"
 fov_toggle_btn.TextColor3 = Color3.fromRGB(220, 255, 240)
 fov_toggle_btn.Font = Enum.Font.GothamBold
-fov_toggle_btn.TextSize = 10
+fov_toggle_btn.TextSize = 9.5
 fov_toggle_btn.AutoButtonColor = false
 fov_toggle_btn.Parent = fov_panel
 Instance.new("UICorner", fov_toggle_btn).CornerRadius = UDim.new(0, 5)
 
+-- FOV Slider
 local slider_hit_area = Instance.new("TextButton")
-slider_hit_area.Name = "SliderHitArea"
+slider_hit_area.Name = "FovHitArea"
 slider_hit_area.Size = UDim2.new(1, -16, 0, 20)
-slider_hit_area.Position = UDim2.fromOffset(8, 27)
+slider_hit_area.Position = UDim2.fromOffset(8, 28)
 slider_hit_area.BackgroundTransparency = 1
 slider_hit_area.Text = ""
 slider_hit_area.AutoButtonColor = false
@@ -368,10 +411,10 @@ slider_hit_area.ZIndex = 3
 slider_hit_area.Parent = fov_panel
 
 local slider_track = Instance.new("Frame")
-slider_track.Name = "SliderTrack"
-slider_track.Size = UDim2.new(1, -20, 0, 7)
-slider_track.Position = UDim2.fromOffset(10, 33)
-slider_track.BackgroundColor3 = Color3.fromRGB(32, 37, 48)
+slider_track.Name = "FovTrack"
+slider_track.Size = UDim2.new(1, -20, 0, 6)
+slider_track.Position = UDim2.fromOffset(10, 35)
+slider_track.BackgroundColor3 = Color3.fromRGB(28, 34, 48)
 slider_track.BorderSizePixel = 0
 slider_track.ZIndex = 2
 slider_track.Parent = fov_panel
@@ -381,7 +424,7 @@ local init_ratio = math.clamp((config.fov - config.min_fov) / (config.max_fov - 
 
 local slider_fill = Instance.new("Frame")
 slider_fill.Size = UDim2.new(init_ratio, 0, 1, 0)
-slider_fill.BackgroundColor3 = Color3.fromRGB(0, 220, 255)
+slider_fill.BackgroundColor3 = Color3.fromRGB(0, 235, 255)
 slider_fill.BorderSizePixel = 0
 slider_fill.ZIndex = 2
 slider_fill.Parent = slider_track
@@ -397,14 +440,15 @@ slider_knob.ZIndex = 4
 slider_knob.Parent = slider_track
 Instance.new("UICorner", slider_knob).CornerRadius = UDim.new(1, 0)
 
+-- Distance Slider
 local dist_title = Instance.new("TextLabel")
 dist_title.Size = UDim2.new(1, -20, 0, 18)
-dist_title.Position = UDim2.fromOffset(10, 48)
+dist_title.Position = UDim2.fromOffset(10, 49)
 dist_title.BackgroundTransparency = 1
 dist_title.Text = "ระยะล็อก: " .. tostring(config.max_dist) .. "m"
-dist_title.TextColor3 = Color3.fromRGB(160, 255, 200)
+dist_title.TextColor3 = Color3.fromRGB(160, 255, 210)
 dist_title.Font = Enum.Font.GothamBold
-dist_title.TextSize = 11
+dist_title.TextSize = 10.8
 dist_title.TextXAlignment = Enum.TextXAlignment.Left
 dist_title.Parent = fov_panel
 
@@ -420,9 +464,9 @@ dist_hit_area.Parent = fov_panel
 
 local dist_track = Instance.new("Frame")
 dist_track.Name = "DistTrack"
-dist_track.Size = UDim2.new(1, -20, 0, 7)
-dist_track.Position = UDim2.fromOffset(10, 73)
-dist_track.BackgroundColor3 = Color3.fromRGB(32, 37, 48)
+dist_track.Size = UDim2.new(1, -20, 0, 6)
+dist_track.Position = UDim2.fromOffset(10, 74)
+dist_track.BackgroundColor3 = Color3.fromRGB(28, 34, 48)
 dist_track.BorderSizePixel = 0
 dist_track.ZIndex = 2
 dist_track.Parent = fov_panel
@@ -432,7 +476,7 @@ local init_dist_ratio = math.clamp((config.max_dist - config.min_dist) / (config
 
 local dist_fill = Instance.new("Frame")
 dist_fill.Size = UDim2.new(init_dist_ratio, 0, 1, 0)
-dist_fill.BackgroundColor3 = Color3.fromRGB(0, 255, 160)
+dist_fill.BackgroundColor3 = Color3.fromRGB(0, 255, 170)
 dist_fill.BorderSizePixel = 0
 dist_fill.ZIndex = 2
 dist_fill.Parent = dist_track
@@ -448,9 +492,72 @@ dist_knob.ZIndex = 4
 dist_knob.Parent = dist_track
 Instance.new("UICorner", dist_knob).CornerRadius = UDim.new(1, 0)
 
+-- Smooth Lock Slider
+local function get_smooth_mode_label(s)
+	if s <= 3.0 then
+		return "ไวคม"
+	elseif s <= 11.5 then
+		return "เนียนสมดุล"
+	else
+		return "นุ่มละมุน"
+	end
+end
+
+local smooth_title = Instance.new("TextLabel")
+smooth_title.Size = UDim2.new(1, -20, 0, 18)
+smooth_title.Position = UDim2.fromOffset(10, 88)
+smooth_title.BackgroundTransparency = 1
+smooth_title.Text = string.format("SMOOTH: %.1f (%s)", config.smooth, get_smooth_mode_label(config.smooth))
+smooth_title.TextColor3 = Color3.fromRGB(205, 175, 255)
+smooth_title.Font = Enum.Font.GothamBold
+smooth_title.TextSize = 10.8
+smooth_title.TextXAlignment = Enum.TextXAlignment.Left
+smooth_title.Parent = fov_panel
+
+local smooth_hit_area = Instance.new("TextButton")
+smooth_hit_area.Name = "SmoothHitArea"
+smooth_hit_area.Size = UDim2.new(1, -16, 0, 20)
+smooth_hit_area.Position = UDim2.fromOffset(8, 106)
+smooth_hit_area.BackgroundTransparency = 1
+smooth_hit_area.Text = ""
+smooth_hit_area.AutoButtonColor = false
+smooth_hit_area.ZIndex = 3
+smooth_hit_area.Parent = fov_panel
+
+local smooth_track = Instance.new("Frame")
+smooth_track.Name = "SmoothTrack"
+smooth_track.Size = UDim2.new(1, -20, 0, 6)
+smooth_track.Position = UDim2.fromOffset(10, 113)
+smooth_track.BackgroundColor3 = Color3.fromRGB(28, 34, 48)
+smooth_track.BorderSizePixel = 0
+smooth_track.ZIndex = 2
+smooth_track.Parent = fov_panel
+Instance.new("UICorner", smooth_track).CornerRadius = UDim.new(1, 0)
+
+local init_smooth_ratio = math.clamp((config.smooth - config.min_smooth) / (config.max_smooth - config.min_smooth), 0, 1)
+
+local smooth_fill = Instance.new("Frame")
+smooth_fill.Size = UDim2.new(init_smooth_ratio, 0, 1, 0)
+smooth_fill.BackgroundColor3 = Color3.fromRGB(165, 105, 255)
+smooth_fill.BorderSizePixel = 0
+smooth_fill.ZIndex = 2
+smooth_fill.Parent = smooth_track
+Instance.new("UICorner", smooth_fill).CornerRadius = UDim.new(1, 0)
+
+local smooth_knob = Instance.new("Frame")
+smooth_knob.Size = UDim2.fromOffset(13, 13)
+smooth_knob.AnchorPoint = Vector2.new(0.5, 0.5)
+smooth_knob.Position = UDim2.new(init_smooth_ratio, 0, 0.5, 0)
+smooth_knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+smooth_knob.BorderSizePixel = 0
+smooth_knob.ZIndex = 4
+smooth_knob.Parent = smooth_track
+Instance.new("UICorner", smooth_knob).CornerRadius = UDim.new(1, 0)
+
+-- Bind Row
 local key_row = Instance.new("Frame")
 key_row.Size = UDim2.new(1, -16, 0, 24)
-key_row.Position = UDim2.fromOffset(8, 96)
+key_row.Position = UDim2.fromOffset(8, 134)
 key_row.BackgroundTransparency = 1
 key_row.Parent = fov_panel
 
@@ -479,7 +586,7 @@ key_status_lbl.Size = UDim2.new(1, -120, 1, 0)
 key_status_lbl.Position = UDim2.fromOffset(2, 0)
 key_status_lbl.BackgroundTransparency = 1
 key_status_lbl.Text = "Lock: " .. format_bind_name(config.key)
-key_status_lbl.TextColor3 = Color3.fromRGB(190, 220, 245)
+key_status_lbl.TextColor3 = Color3.fromRGB(190, 225, 255)
 key_status_lbl.Font = Enum.Font.GothamBold
 key_status_lbl.TextSize = 10.5
 key_status_lbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -489,9 +596,9 @@ key_status_lbl.Parent = key_row
 local bind_key_btn = Instance.new("TextButton")
 bind_key_btn.Size = UDim2.fromOffset(44, 22)
 bind_key_btn.Position = UDim2.new(1, -116, 0, 1)
-bind_key_btn.BackgroundColor3 = Color3.fromRGB(38, 46, 64)
+bind_key_btn.BackgroundColor3 = Color3.fromRGB(34, 44, 66)
 bind_key_btn.Text = "SET"
-bind_key_btn.TextColor3 = Color3.fromRGB(120, 235, 255)
+bind_key_btn.TextColor3 = Color3.fromRGB(120, 240, 255)
 bind_key_btn.Font = Enum.Font.GothamBold
 bind_key_btn.TextSize = 10
 bind_key_btn.AutoButtonColor = false
@@ -501,7 +608,7 @@ Instance.new("UICorner", bind_key_btn).CornerRadius = UDim.new(0, 5)
 local mb4_btn = Instance.new("TextButton")
 mb4_btn.Size = UDim2.fromOffset(33, 22)
 mb4_btn.Position = UDim2.new(1, -68, 0, 1)
-mb4_btn.BackgroundColor3 = Color3.fromRGB(32, 36, 48)
+mb4_btn.BackgroundColor3 = Color3.fromRGB(28, 34, 48)
 mb4_btn.Text = "MB4"
 mb4_btn.TextColor3 = Color3.fromRGB(220, 225, 235)
 mb4_btn.Font = Enum.Font.GothamBold
@@ -513,7 +620,7 @@ Instance.new("UICorner", mb4_btn).CornerRadius = UDim.new(0, 5)
 local mb5_btn = Instance.new("TextButton")
 mb5_btn.Size = UDim2.fromOffset(33, 22)
 mb5_btn.Position = UDim2.new(1, -33, 0, 1)
-mb5_btn.BackgroundColor3 = Color3.fromRGB(32, 36, 48)
+mb5_btn.BackgroundColor3 = Color3.fromRGB(28, 34, 48)
 mb5_btn.Text = "MB5"
 mb5_btn.TextColor3 = Color3.fromRGB(220, 225, 235)
 mb5_btn.Font = Enum.Font.GothamBold
@@ -523,18 +630,18 @@ mb5_btn.Parent = key_row
 Instance.new("UICorner", mb5_btn).CornerRadius = UDim.new(0, 5)
 
 local hint_lbl = Instance.new("TextLabel")
-hint_lbl.Size = UDim2.new(1, -16, 0, 14)
-hint_lbl.Position = UDim2.fromOffset(8, 128)
+hint_lbl.Size = UDim2.new(1, -16, 0, 16)
+hint_lbl.Position = UDim2.fromOffset(8, 174)
 hint_lbl.BackgroundTransparency = 1
-hint_lbl.Text = "Fn/F5: ซ่อนแถบ | Insert: เปิดรายชื่อ"
-hint_lbl.TextColor3 = Color3.fromRGB(125, 136, 158)
-hint_lbl.Font = Enum.Font.Gotham
+hint_lbl.Text = "NEMOZA • Fn/F5: ซ่อนแถบ | Insert: รายชื่อ"
+hint_lbl.TextColor3 = Color3.fromRGB(125, 140, 168)
+hint_lbl.Font = Enum.Font.GothamBold
 hint_lbl.TextSize = 9
 hint_lbl.TextXAlignment = Enum.TextXAlignment.Left
 hint_lbl.TextTruncate = Enum.TextTruncate.AtEnd
 hint_lbl.Parent = fov_panel
 
--- ================= BRACKET LOCK BOX (กรอบขีดพอดีตัวละคร) =================
+-- ================= NEMOZA BRACKET LOCK BOX (กรอบขีดพอดีตัวละคร) =================
 local function make_line_frame(parent)
 	local f = Instance.new("Frame")
 	f.BackgroundColor3 = config.lock_box_clr
@@ -557,7 +664,7 @@ end
 local function create_lock_box()
 	remove_lock_box()
 	local holder = Instance.new("Folder")
-	holder.Name = "LockBracketHolder"
+	holder.Name = "NemozaLockBracketHolder"
 	holder.Parent = main_gui
 
 	local lines = {
@@ -572,11 +679,11 @@ local function create_lock_box()
 	}
 
 	local tag = Instance.new("TextLabel")
-	tag.Name = "LockTargetLabel"
+	tag.Name = "NemozaLockTargetLabel"
 	tag.AnchorPoint = Vector2.new(0.5, 1)
-	tag.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
-	tag.BackgroundTransparency = 0.2
-	tag.TextColor3 = Color3.fromRGB(0, 255, 160)
+	tag.BackgroundColor3 = Color3.fromRGB(13, 16, 24)
+	tag.BackgroundTransparency = 0.16
+	tag.TextColor3 = Color3.fromRGB(0, 255, 170)
 	tag.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
 	tag.TextStrokeTransparency = 0.25
 	tag.Font = Enum.Font.GothamBold
@@ -587,7 +694,7 @@ local function create_lock_box()
 	Instance.new("UICorner", tag).CornerRadius = UDim.new(0, 4)
 
 	local st = Instance.new("UIStroke", tag)
-	st.Color = Color3.fromRGB(0, 255, 160)
+	st.Color = Color3.fromRGB(0, 245, 255)
 	st.Thickness = 1
 
 	lock_box_container = holder
@@ -714,7 +821,7 @@ local function create_highlight(char)
 
 	pcall(function()
 		local hl = Instance.new("Highlight")
-		hl.Name = "CamlockHighlight"
+		hl.Name = "NemozaLockHighlight"
 		hl.Adornee = char
 		hl.FillColor = config.highlight_fill
 		hl.FillTransparency = 0.72
@@ -726,29 +833,46 @@ local function create_highlight(char)
 end
 
 local function sync_esp_ui()
-	esp_btn.BackgroundColor3 = config.esp_enabled and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(95, 32, 42)
+	esp_btn.BackgroundColor3 = config.esp_enabled and Color3.fromRGB(20, 92, 72) or Color3.fromRGB(95, 32, 42)
 	esp_btn.TextColor3 = config.esp_enabled and Color3.fromRGB(220, 255, 245) or Color3.fromRGB(185, 165, 170)
 end
 
 local function sync_name_esp_ui()
-	name_esp_btn.BackgroundColor3 = config.name_esp_enabled and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(95, 32, 42)
+	name_esp_btn.BackgroundColor3 = config.name_esp_enabled and Color3.fromRGB(20, 92, 72) or Color3.fromRGB(95, 32, 42)
 	name_esp_btn.TextColor3 = config.name_esp_enabled and Color3.fromRGB(220, 255, 245) or Color3.fromRGB(185, 165, 170)
 end
 
 local function sync_lock_highlight_ui()
-	hl_lock_btn.BackgroundColor3 = config.lock_highlight_enabled and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(95, 32, 42)
+	hl_lock_btn.BackgroundColor3 = config.lock_highlight_enabled and Color3.fromRGB(20, 92, 72) or Color3.fromRGB(95, 32, 42)
 	hl_lock_btn.TextColor3 = config.lock_highlight_enabled and Color3.fromRGB(220, 255, 245) or Color3.fromRGB(185, 165, 170)
 end
 
 local function sync_lock_tag_ui()
-	tag_lock_btn.BackgroundColor3 = config.lock_tag_enabled and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(95, 32, 42)
+	tag_lock_btn.BackgroundColor3 = config.lock_tag_enabled and Color3.fromRGB(20, 92, 72) or Color3.fromRGB(95, 32, 42)
 	tag_lock_btn.TextColor3 = config.lock_tag_enabled and Color3.fromRGB(220, 255, 245) or Color3.fromRGB(185, 165, 170)
 end
 
 local function sync_lock_quick_ui()
-	lock_quick_btn.BackgroundColor3 = config.enabled and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(95, 32, 42)
+	lock_quick_btn.BackgroundColor3 = config.enabled and Color3.fromRGB(20, 92, 72) or Color3.fromRGB(95, 32, 42)
 	lock_quick_btn.TextColor3 = config.enabled and Color3.fromRGB(220, 255, 240) or Color3.fromRGB(185, 165, 170)
 end
+
+local function sync_fov_mode_ui()
+	if config.center_fov then
+		fov_mode_btn.Text = "CENTER FOV"
+		fov_mode_btn.BackgroundColor3 = Color3.fromRGB(58, 38, 102)
+		fov_mode_btn.TextColor3 = Color3.fromRGB(220, 195, 255)
+	else
+		fov_mode_btn.Text = "MOUSE FOV"
+		fov_mode_btn.BackgroundColor3 = Color3.fromRGB(22, 78, 106)
+		fov_mode_btn.TextColor3 = Color3.fromRGB(150, 245, 255)
+	end
+end
+
+fov_mode_btn.MouseButton1Click:Connect(function()
+	config.center_fov = not config.center_fov
+	sync_fov_mode_ui()
+end)
 
 local function clear_all_esp()
 	for plr, hl in pairs(esp_highlights) do
@@ -833,7 +957,7 @@ end)
 local function sync_wall_ui()
 	local through_wall = not config.wall_check
 	wall_toggle_btn.Text = through_wall and "ทะลุกำแพง" or "ติดกำแพง"
-	wall_toggle_btn.BackgroundColor3 = through_wall and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(140, 85, 25)
+	wall_toggle_btn.BackgroundColor3 = through_wall and Color3.fromRGB(20, 92, 72) or Color3.fromRGB(140, 85, 25)
 end
 
 wall_toggle_btn.MouseButton1Click:Connect(function()
@@ -850,14 +974,14 @@ local function refresh_key_ui()
 		bind_key_btn.BackgroundColor3 = Color3.fromRGB(140, 95, 25)
 	else
 		key_status_lbl.Text = "Lock: " .. format_bind_name(config.key)
-		key_status_lbl.TextColor3 = Color3.fromRGB(190, 220, 245)
+		key_status_lbl.TextColor3 = Color3.fromRGB(190, 225, 255)
 		bind_key_btn.Text = "SET"
-		bind_key_btn.BackgroundColor3 = Color3.fromRGB(38, 46, 64)
+		bind_key_btn.BackgroundColor3 = Color3.fromRGB(34, 44, 66)
 	end
 
 	local label = format_bind_name(config.key)
-	mb4_btn.BackgroundColor3 = (label == "MB4") and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(32, 36, 48)
-	mb5_btn.BackgroundColor3 = (label == "MB5") and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(32, 36, 48)
+	mb4_btn.BackgroundColor3 = (label == "MB4") and Color3.fromRGB(20, 92, 72) or Color3.fromRGB(28, 34, 48)
+	mb5_btn.BackgroundColor3 = (label == "MB5") and Color3.fromRGB(20, 92, 72) or Color3.fromRGB(28, 34, 48)
 end
 
 local function set_lock_bind(new_bind)
@@ -923,7 +1047,7 @@ local function is_lock_trigger(input)
 end
 
 local function sync_fov_toggle_ui()
-	fov_toggle_btn.BackgroundColor3 = fov_visible and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(95, 32, 42)
+	fov_toggle_btn.BackgroundColor3 = fov_visible and Color3.fromRGB(20, 92, 72) or Color3.fromRGB(95, 32, 42)
 end
 
 local function set_fov_value(val)
@@ -961,10 +1085,29 @@ local function update_dist_from_x(screen_x)
 	set_dist_value(config.min_dist + ratio * (config.max_dist_limit - config.min_dist))
 end
 
+local function set_smooth_value(val)
+	local stepped = math.floor((val + 0.05) * 10) / 10
+	local clamped = math.clamp(stepped, config.min_smooth, config.max_smooth)
+	config.smooth = clamped
+	smooth_title.Text = string.format("SMOOTH: %.1f (%s)", clamped, get_smooth_mode_label(clamped))
+	local ratio = (clamped - config.min_smooth) / (config.max_smooth - config.min_smooth)
+	smooth_fill.Size = UDim2.new(ratio, 0, 1, 0)
+	smooth_knob.Position = UDim2.new(ratio, 0, 0.5, 0)
+end
+
+local function update_smooth_from_x(screen_x)
+	local abs_pos = smooth_track.AbsolutePosition.X
+	local abs_size = smooth_track.AbsoluteSize.X
+	if abs_size <= 0 then return end
+	local ratio = math.clamp((screen_x - abs_pos) / abs_size, 0, 1)
+	set_smooth_value(config.min_smooth + ratio * (config.max_smooth - config.min_smooth))
+end
+
 slider_hit_area.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		dragging_fov = true
 		dragging_dist = false
+		dragging_smooth = false
 		dragging_fov_panel = false
 		dragging_esp_pill = false
 		update_slider_from_x(input.Position.X)
@@ -975,9 +1118,21 @@ dist_hit_area.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		dragging_dist = true
 		dragging_fov = false
+		dragging_smooth = false
 		dragging_fov_panel = false
 		dragging_esp_pill = false
 		update_dist_from_x(input.Position.X)
+	end
+end)
+
+smooth_hit_area.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging_smooth = true
+		dragging_fov = false
+		dragging_dist = false
+		dragging_fov_panel = false
+		dragging_esp_pill = false
+		update_smooth_from_x(input.Position.X)
 	end
 end)
 
@@ -987,6 +1142,7 @@ esp_pill.InputBegan:Connect(function(input)
 		dragging_fov_panel = false
 		dragging_fov = false
 		dragging_dist = false
+		dragging_smooth = false
 		esp_pill_drag_offset = Vector2.new(
 			input.Position.X - esp_pill.AbsolutePosition.X,
 			input.Position.Y - esp_pill.AbsolutePosition.Y
@@ -995,7 +1151,7 @@ esp_pill.InputBegan:Connect(function(input)
 end)
 
 fov_panel.InputBegan:Connect(function(input)
-	if dragging_fov or dragging_dist then return end
+	if dragging_fov or dragging_dist or dragging_smooth then return end
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		dragging_fov_panel = true
 		dragging_esp_pill = false
@@ -1012,6 +1168,8 @@ table.insert(connections, uis.InputChanged:Connect(function(input)
 			update_slider_from_x(input.Position.X)
 		elseif dragging_dist then
 			update_dist_from_x(input.Position.X)
+		elseif dragging_smooth then
+			update_smooth_from_x(input.Position.X)
 		elseif dragging_esp_pill and esp_pill and esp_pill.Parent then
 			esp_pill.Position = UDim2.fromOffset(
 				input.Position.X - esp_pill_drag_offset.X,
@@ -1030,18 +1188,19 @@ table.insert(connections, uis.InputEnded:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		dragging_fov = false
 		dragging_dist = false
+		dragging_smooth = false
 		dragging_fov_panel = false
 		dragging_esp_pill = false
 	end
 end))
 
--- ================= MODERN NEON SIDE UI =================
+-- ================= NEMOZA SIDE TARGET PANEL =================
 local side_panel = Instance.new("Frame")
-side_panel.Name = "TargetListPanel"
-side_panel.Size = UDim2.fromOffset(245, 360)
-side_panel.Position = UDim2.new(1, 20, 0.5, -180)
-side_panel.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
-side_panel.BackgroundTransparency = 0.08
+side_panel.Name = "NemozaTargetPanel"
+side_panel.Size = UDim2.fromOffset(250, 366)
+side_panel.Position = UDim2.new(1, 20, 0.5, -183)
+side_panel.BackgroundColor3 = Color3.fromRGB(13, 16, 24)
+side_panel.BackgroundTransparency = 0.06
 side_panel.BorderSizePixel = 0
 side_panel.ClipsDescendants = true
 side_panel.Active = true
@@ -1058,17 +1217,17 @@ panel_stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 local border_grad = Instance.new("UIGradient", panel_stroke)
 border_grad.Color = ColorSequence.new({
 	ColorSequenceKeypoint.new(0.0, Color3.fromRGB(0, 240, 255)),
-	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(140, 80, 255)),
-	ColorSequenceKeypoint.new(1.0, Color3.fromRGB(0, 255, 160))
+	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(150, 85, 255)),
+	ColorSequenceKeypoint.new(1.0, Color3.fromRGB(0, 255, 170))
 })
 
 tween(side_panel, TweenInfo.new(0.55, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-	Position = UDim2.new(1, -260, 0.5, -180)
+	Position = UDim2.new(1, -266, 0.5, -183)
 })
 
 local top_bar = Instance.new("Frame")
-top_bar.Size = UDim2.new(1, 0, 0, 42)
-top_bar.BackgroundColor3 = Color3.fromRGB(24, 27, 36)
+top_bar.Size = UDim2.new(1, 0, 0, 44)
+top_bar.BackgroundColor3 = Color3.fromRGB(20, 24, 36)
 top_bar.BorderSizePixel = 0
 top_bar.Parent = side_panel
 Instance.new("UICorner", top_bar).CornerRadius = UDim.new(0, 12)
@@ -1076,14 +1235,14 @@ Instance.new("UICorner", top_bar).CornerRadius = UDim.new(0, 12)
 local top_fix = Instance.new("Frame")
 top_fix.Size = UDim2.new(1, 0, 0, 12)
 top_fix.Position = UDim2.new(0, 0, 1, -12)
-top_fix.BackgroundColor3 = Color3.fromRGB(24, 27, 36)
+top_fix.BackgroundColor3 = Color3.fromRGB(20, 24, 36)
 top_fix.BorderSizePixel = 0
 top_fix.Parent = top_bar
 
 local status_dot = Instance.new("Frame")
 status_dot.Size = UDim2.fromOffset(8, 8)
-status_dot.Position = UDim2.fromOffset(12, 17)
-status_dot.BackgroundColor3 = Color3.fromRGB(0, 255, 160)
+status_dot.Position = UDim2.fromOffset(12, 18)
+status_dot.BackgroundColor3 = Color3.fromRGB(0, 245, 255)
 status_dot.BorderSizePixel = 0
 status_dot.Parent = top_bar
 Instance.new("UICorner", status_dot).CornerRadius = UDim.new(1, 0)
@@ -1092,8 +1251,8 @@ local header = Instance.new("TextLabel")
 header.Size = UDim2.new(1, -118, 1, 0)
 header.Position = UDim2.fromOffset(25, 0)
 header.BackgroundTransparency = 1
-header.Text = "CAMLOCK UI"
-header.TextColor3 = Color3.fromRGB(245, 247, 255)
+header.Text = "NEMOZA LOCK"
+header.TextColor3 = Color3.fromRGB(245, 248, 255)
 header.Font = Enum.Font.GothamBold
 header.TextSize = 11.5
 header.TextTruncate = Enum.TextTruncate.AtEnd
@@ -1120,7 +1279,7 @@ clear_btn.TextColor3 = Color3.fromRGB(220, 230, 245)
 clear_btn.Font = Enum.Font.GothamBold
 clear_btn.TextSize = 10
 clear_btn.Parent = top_bar
-style_top_btn(clear_btn, Color3.fromRGB(38, 43, 56), Color3.fromRGB(58, 66, 85))
+style_top_btn(clear_btn, Color3.fromRGB(34, 40, 56), Color3.fromRGB(54, 64, 86))
 
 local collapse_btn = Instance.new("TextButton")
 collapse_btn.Size = UDim2.fromOffset(24, 24)
@@ -1130,7 +1289,7 @@ collapse_btn.TextColor3 = Color3.fromRGB(230, 235, 245)
 collapse_btn.Font = Enum.Font.GothamBold
 collapse_btn.TextSize = 14
 collapse_btn.Parent = top_bar
-style_top_btn(collapse_btn, Color3.fromRGB(38, 43, 56), Color3.fromRGB(58, 66, 85))
+style_top_btn(collapse_btn, Color3.fromRGB(34, 40, 56), Color3.fromRGB(54, 64, 86))
 
 local close_btn = Instance.new("TextButton")
 close_btn.Size = UDim2.fromOffset(24, 24)
@@ -1144,14 +1303,14 @@ style_top_btn(close_btn, Color3.fromRGB(175, 42, 62), Color3.fromRGB(230, 55, 80
 
 local search_box = Instance.new("TextBox")
 search_box.Size = UDim2.new(1, -20, 0, 28)
-search_box.Position = UDim2.fromOffset(10, 48)
-search_box.BackgroundColor3 = Color3.fromRGB(24, 27, 35)
-search_box.PlaceholderText = "🔍 ค้นหาชื่อผู้เล่น..."
-search_box.PlaceholderColor3 = Color3.fromRGB(120, 128, 145)
+search_box.Position = UDim2.fromOffset(10, 50)
+search_box.BackgroundColor3 = Color3.fromRGB(20, 24, 34)
+search_box.PlaceholderText = "🔍 ค้นหาชื่อผู้เล่น (NEMOZA)..."
+search_box.PlaceholderColor3 = Color3.fromRGB(120, 130, 152)
 search_box.Text = ""
-search_box.TextColor3 = Color3.fromRGB(240, 244, 255)
+search_box.TextColor3 = Color3.fromRGB(240, 246, 255)
 search_box.Font = Enum.Font.Gotham
-search_box.TextSize = 12
+search_box.TextSize = 11.5
 search_box.TextXAlignment = Enum.TextXAlignment.Left
 search_box.ClearTextOnFocus = false
 search_box.Parent = side_panel
@@ -1162,35 +1321,35 @@ search_pad.PaddingLeft = UDim.new(0, 10)
 search_pad.PaddingRight = UDim.new(0, 10)
 
 local search_stroke = Instance.new("UIStroke", search_box)
-search_stroke.Color = Color3.fromRGB(45, 50, 65)
+search_stroke.Color = Color3.fromRGB(42, 50, 68)
 search_stroke.Thickness = 1
 
 search_box.Focused:Connect(function()
-	tween(search_stroke, TweenInfo.new(0.2), { Color = Color3.fromRGB(0, 220, 255) })
+	tween(search_stroke, TweenInfo.new(0.2), { Color = Color3.fromRGB(0, 235, 255) })
 end)
 search_box.FocusLost:Connect(function()
-	tween(search_stroke, TweenInfo.new(0.2), { Color = Color3.fromRGB(45, 50, 65) })
+	tween(search_stroke, TweenInfo.new(0.2), { Color = Color3.fromRGB(42, 50, 68) })
 end)
 
 local sub_info = Instance.new("TextLabel")
 sub_info.Size = UDim2.new(1, -20, 0, 18)
-sub_info.Position = UDim2.fromOffset(12, 80)
+sub_info.Position = UDim2.fromOffset(12, 82)
 sub_info.BackgroundTransparency = 1
 sub_info.Text = "เลือกแล้ว: 0 คน (ล็อกทุกคน)"
-sub_info.TextColor3 = Color3.fromRGB(145, 155, 175)
+sub_info.TextColor3 = Color3.fromRGB(145, 158, 180)
 sub_info.Font = Enum.Font.GothamMedium
 sub_info.TextSize = 11
 sub_info.TextXAlignment = Enum.TextXAlignment.Left
 sub_info.Parent = side_panel
 
 local scroll = Instance.new("ScrollingFrame")
-scroll.Size = UDim2.new(1, -16, 1, -110)
-scroll.Position = UDim2.fromOffset(8, 102)
-scroll.BackgroundColor3 = Color3.fromRGB(12, 14, 19)
+scroll.Size = UDim2.new(1, -16, 1, -112)
+scroll.Position = UDim2.fromOffset(8, 104)
+scroll.BackgroundColor3 = Color3.fromRGB(10, 12, 18)
 scroll.BackgroundTransparency = 0.25
 scroll.BorderSizePixel = 0
 scroll.ScrollBarThickness = 3
-scroll.ScrollBarImageColor3 = Color3.fromRGB(0, 220, 255)
+scroll.ScrollBarImageColor3 = Color3.fromRGB(0, 235, 255)
 scroll.CanvasSize = UDim2.fromOffset(0, 0)
 scroll.Parent = side_panel
 Instance.new("UICorner", scroll).CornerRadius = UDim.new(0, 8)
@@ -1216,7 +1375,7 @@ local function update_selected_count()
 		tween(sub_info, TweenInfo.new(0.2), { TextColor3 = Color3.fromRGB(0, 255, 170) })
 	else
 		sub_info.Text = "เลือกแล้ว: 0 คน (ล็อกทุกคน)"
-		tween(sub_info, TweenInfo.new(0.2), { TextColor3 = Color3.fromRGB(145, 155, 175) })
+		tween(sub_info, TweenInfo.new(0.2), { TextColor3 = Color3.fromRGB(145, 158, 180) })
 	end
 end
 
@@ -1239,7 +1398,7 @@ local function refresh_player_list()
 				local item = Instance.new("TextButton")
 				item.Name = plr.Name
 				item.Size = UDim2.new(1, -4, 0, 32)
-				item.BackgroundColor3 = is_sel and Color3.fromRGB(18, 62, 48) or Color3.fromRGB(24, 27, 36)
+				item.BackgroundColor3 = is_sel and Color3.fromRGB(16, 62, 50) or Color3.fromRGB(22, 26, 38)
 				item.Text = ""
 				item.AutoButtonColor = false
 				item.Parent = scroll
@@ -1247,12 +1406,12 @@ local function refresh_player_list()
 
 				local item_stroke = Instance.new("UIStroke", item)
 				item_stroke.Thickness = 1
-				item_stroke.Color = is_sel and Color3.fromRGB(0, 255, 160) or Color3.fromRGB(38, 42, 55)
+				item_stroke.Color = is_sel and Color3.fromRGB(0, 255, 170) or Color3.fromRGB(36, 42, 58)
 
 				local accent_bar = Instance.new("Frame", item)
 				accent_bar.Size = UDim2.new(0, 3, 0.6, 0)
 				accent_bar.Position = UDim2.new(0, 5, 0.2, 0)
-				accent_bar.BackgroundColor3 = is_sel and Color3.fromRGB(0, 255, 160) or Color3.fromRGB(70, 78, 98)
+				accent_bar.BackgroundColor3 = is_sel and Color3.fromRGB(0, 255, 170) or Color3.fromRGB(70, 82, 108)
 				accent_bar.BorderSizePixel = 0
 				Instance.new("UICorner", accent_bar).CornerRadius = UDim.new(1, 0)
 
@@ -1262,7 +1421,7 @@ local function refresh_player_list()
 				name_lbl.BackgroundTransparency = 1
 				name_lbl.Text = plr.DisplayName ~= plr.Name and (plr.DisplayName .. " (@" .. plr.Name .. ")") or plr.Name
 				name_lbl.TextTruncate = Enum.TextTruncate.AtEnd
-				name_lbl.TextColor3 = is_sel and Color3.fromRGB(230, 255, 245) or Color3.fromRGB(210, 216, 230)
+				name_lbl.TextColor3 = is_sel and Color3.fromRGB(230, 255, 245) or Color3.fromRGB(210, 218, 235)
 				name_lbl.Font = is_sel and Enum.Font.GothamBold or Enum.Font.GothamSemibold
 				name_lbl.TextSize = 11.5
 				name_lbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -1272,20 +1431,20 @@ local function refresh_player_list()
 				badge.Position = UDim2.new(1, -26, 0.5, -11)
 				badge.BackgroundTransparency = 1
 				badge.Text = is_sel and "✓" or "+"
-				badge.TextColor3 = is_sel and Color3.fromRGB(0, 255, 160) or Color3.fromRGB(120, 130, 150)
+				badge.TextColor3 = is_sel and Color3.fromRGB(0, 255, 170) or Color3.fromRGB(120, 132, 155)
 				badge.Font = Enum.Font.GothamBold
 				badge.TextSize = 13
 
 				item.MouseEnter:Connect(function()
 					tween(item, TweenInfo.new(0.15), {
-						BackgroundColor3 = is_sel and Color3.fromRGB(24, 78, 60) or Color3.fromRGB(32, 36, 48)
+						BackgroundColor3 = is_sel and Color3.fromRGB(22, 78, 62) or Color3.fromRGB(30, 36, 52)
 					})
 					tween(name_lbl, TweenInfo.new(0.15), { Position = UDim2.fromOffset(17, 0) })
 				end)
 
 				item.MouseLeave:Connect(function()
 					tween(item, TweenInfo.new(0.15), {
-						BackgroundColor3 = is_sel and Color3.fromRGB(18, 62, 48) or Color3.fromRGB(24, 27, 36)
+						BackgroundColor3 = is_sel and Color3.fromRGB(16, 62, 50) or Color3.fromRGB(22, 26, 38)
 					})
 					tween(name_lbl, TweenInfo.new(0.15), { Position = UDim2.fromOffset(14, 0) })
 				end)
@@ -1317,7 +1476,7 @@ collapse_btn.MouseButton1Click:Connect(function()
 	collapsed = not collapsed
 	collapse_btn.Text = collapsed and "+" or "–"
 	tween(side_panel, TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-		Size = collapsed and UDim2.fromOffset(245, 42) or UDim2.fromOffset(245, 360)
+		Size = collapsed and UDim2.fromOffset(250, 44) or UDim2.fromOffset(250, 366)
 	})
 end)
 
@@ -1372,7 +1531,7 @@ local function is_visible_to_camera(target_part)
 	return false
 end
 
--- ================= FOV & ESP & NAMETAG & CAMLOCK LOGIC =================
+-- ================= FOV & ESP & NAMETAG & SMOOTH CAMLOCK LOGIC =================
 local function set_fov_visible(state)
 	fov_visible = state
 	sync_fov_toggle_ui()
@@ -1448,7 +1607,7 @@ end
 local function create_small_nametag(plr, head_part)
 	local ok, bb = pcall(function()
 		local gui = Instance.new("BillboardGui")
-		gui.Name = "SmallEspNameTag"
+		gui.Name = "NemozaSmallNameTag"
 		gui.Adornee = head_part
 		gui.Size = UDim2.fromOffset(110, 18)
 		gui.StudsOffset = Vector3.new(0, 1.9, 0)
@@ -1461,7 +1620,7 @@ local function create_small_nametag(plr, head_part)
 		lbl.Size = UDim2.fromScale(1, 1)
 		lbl.BackgroundTransparency = 1
 		lbl.Text = plr.DisplayName ~= plr.Name and plr.DisplayName or plr.Name
-		lbl.TextColor3 = Color3.fromRGB(235, 245, 255)
+		lbl.TextColor3 = Color3.fromRGB(235, 246, 255)
 		lbl.TextStrokeColor3 = Color3.fromRGB(10, 12, 18)
 		lbl.TextStrokeTransparency = 0.25
 		lbl.Font = Enum.Font.GothamBold
@@ -1514,7 +1673,7 @@ local function update_esp_and_nametags()
 				if not hl or not hl.Parent then
 					local ok, created = pcall(function()
 						local h = Instance.new("Highlight")
-						h.Name = "PlayerEspHighlight"
+						h.Name = "NemozaEspHighlight"
 						h.Adornee = char
 						h.FillColor = config.esp_fill
 						h.FillTransparency = 0.82
@@ -1593,14 +1752,14 @@ local function unlock_target(silent)
 	remove_highlight()
 	remove_lock_box()
 	if header and header.Parent then
-		header.Text = "CAMLOCK UI"
-		header.TextColor3 = Color3.fromRGB(245, 247, 255)
+		header.Text = "NEMOZA LOCK"
+		header.TextColor3 = Color3.fromRGB(245, 248, 255)
 	end
 	if status_dot and status_dot.Parent then
-		status_dot.BackgroundColor3 = Color3.fromRGB(0, 255, 160)
+		status_dot.BackgroundColor3 = Color3.fromRGB(0, 245, 255)
 	end
 	if not silent then
-		notify("Camlock", "Unlocked")
+		notify("NEMOZA", "Unlocked")
 	end
 end
 
@@ -1610,7 +1769,7 @@ local function toggle_side_ui()
 	if side_ui_visible then
 		side_panel.Visible = true
 		tween(side_panel, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-			Position = UDim2.new(1, -260, side_panel.Position.Y.Scale, side_panel.Position.Y.Offset)
+			Position = UDim2.new(1, -266, side_panel.Position.Y.Scale, side_panel.Position.Y.Offset)
 		})
 	else
 		local hide_tween = tween(side_panel, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {
@@ -1658,7 +1817,7 @@ table.insert(connections, plrs.PlayerRemoving:Connect(function(plr)
 		esp_highlights[plr] = nil
 	end
 	if esp_nametags[plr] then
-		pcall(function() esp_nametags[plr]:Destroy() end)
+		pcall(function() tag:Destroy() end)
 		esp_nametags[plr] = nil
 	end
 	if target and target.Parent == plr.Character then
@@ -1674,6 +1833,7 @@ refresh_player_list()
 update_selected_count()
 refresh_key_ui()
 sync_wall_ui()
+sync_fov_mode_ui()
 sync_esp_ui()
 sync_name_esp_ui()
 sync_lock_highlight_ui()
@@ -1703,12 +1863,12 @@ local function handle_lock_press()
 			if header and header.Parent then
 				local shown_name = plr and plr.Name or char.Name
 				header.Text = "LOCKED: " .. shown_name
-				header.TextColor3 = Color3.fromRGB(0, 255, 160)
+				header.TextColor3 = Color3.fromRGB(0, 255, 170)
 			end
 			if status_dot and status_dot.Parent then
 				status_dot.BackgroundColor3 = Color3.fromRGB(255, 70, 95)
 			end
-			notify("Camlock", "Locked onto: " .. (plr and plr.Name or char.Name))
+			notify("NEMOZA", "Locked onto: " .. (plr and plr.Name or char.Name))
 		end
 	end
 end
@@ -1717,7 +1877,7 @@ local function handle_side_mouse_event(which)
 	if listening_for_lock_key then
 		local chosen = (which == 4) and "MB4" or "MB5"
 		set_lock_bind(chosen)
-		notify("Camlock", "Bound lock key to " .. chosen)
+		notify("NEMOZA", "Bound lock key to " .. chosen)
 		return
 	end
 	if not config.enabled then return end
@@ -1754,18 +1914,18 @@ table.insert(connections, uis.InputBegan:Connect(function(input, gpe)
 		end
 		if input.UserInputType == Enum.UserInputType.MouseButton3 then
 			set_lock_bind(Enum.UserInputType.MouseButton3)
-			notify("Camlock", "Bound lock key to MMB")
+			notify("NEMOZA", "Bound lock key to MMB")
 			return
 		elseif input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.Unknown then
 			set_lock_bind(input.KeyCode)
-			notify("Camlock", "Bound lock key to " .. input.KeyCode.Name)
+			notify("NEMOZA", "Bound lock key to " .. input.KeyCode.Name)
 			return
 		end
 	end
 
 	if is_fn_toggle_input(input) then
 		toggle_fov_ui()
-		notify("FOV UI", fov_ui_visible and "Shown" or "Hidden")
+		notify("NEMOZA UI", fov_ui_visible and "Shown" or "Hidden")
 		return
 	end
 
@@ -1823,8 +1983,14 @@ table.insert(connections, rs.RenderStepped:Connect(function(dt)
 	pcall(update_esp_and_nametags)
 
 	if border_grad and border_grad.Parent then
-		rot = (rot + dt * 90) % 360
+		rot = (rot + dt * 95) % 360
 		border_grad.Rotation = rot
+		if fov_grad and fov_grad.Parent then
+			fov_grad.Rotation = rot
+		end
+		if esp_pill_grad and esp_pill_grad.Parent then
+			esp_pill_grad.Rotation = rot
+		end
 	end
 
 	local origin = get_fov_center()
@@ -1851,11 +2017,18 @@ table.insert(connections, rs.RenderStepped:Connect(function(dt)
 		local cam = get_cam()
 		if cam then
 			local lock_pos = target.Position + Vector3.new(0, config.y_offset, 0)
-			cam.CFrame = CFrame.new(cam.CFrame.Position, lock_pos)
+			local desired_cf = CFrame.new(cam.CFrame.Position, lock_pos)
+			if config.smooth <= 1.05 then
+				cam.CFrame = desired_cf
+			else
+				-- Smooth ล็อกอิงตาม dt ให้เนียนสม่ำเสมอทุก FPS
+				local alpha = 1 - math.exp(-config.smooth * math.clamp(dt, 0.001, 0.05))
+				cam.CFrame = cam.CFrame:Lerp(desired_cf, math.clamp(alpha, 0.02, 1))
+			end
 		end
 
 		if config.lock_highlight_enabled then
-			if not target.Parent:FindFirstChild("CamlockHighlight") then
+			if not target.Parent:FindFirstChild("NemozaLockHighlight") then
 				create_highlight(target.Parent)
 			end
 		else
@@ -1873,7 +2046,7 @@ table.insert(connections, rs.RenderStepped:Connect(function(dt)
 	end
 end))
 
-env._DahoodCamlockCleanup = function()
+env._NemozaCamlockCleanup = function()
 	for _, conn in ipairs(connections) do
 		pcall(function() conn:Disconnect() end)
 	end
@@ -1893,4 +2066,4 @@ env._DahoodCamlockCleanup = function()
 	end
 end
 
-notify("Camlock", "Loaded: HL + TAG Toggles Ready")
+notify("NEMOZA", "Loaded: Mouse FOV + Smooth Lock Ready")
