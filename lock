@@ -24,6 +24,10 @@ local fn_keycode = safe_keycode("Function", Enum.KeyCode.F5)
 
 local config = {
 	enabled = true,
+	esp_enabled = true,
+	name_esp_enabled = true,
+	lock_highlight_enabled = true,
+	lock_tag_enabled = true,
 	key = Enum.KeyCode.C,
 	toggle_fov_ui_key = fn_keycode,
 	fallback_fov_ui_key = Enum.KeyCode.F5,
@@ -33,30 +37,45 @@ local config = {
 	fov = 80,
 	min_fov = 20,
 	max_fov = 300,
+	max_dist = 1000,
+	min_dist = 50,
+	max_dist_limit = 5000,
 	thick = 1.5,
 	idle_clr = Color3.fromRGB(255, 65, 85),
 	target_clr = Color3.fromRGB(0, 255, 150),
 	highlight_clr = Color3.fromRGB(0, 255, 150),
 	highlight_fill = Color3.fromRGB(0, 255, 150),
+	lock_box_clr = Color3.fromRGB(0, 255, 160),
+	esp_clr = Color3.fromRGB(0, 210, 255),
+	esp_fill = Color3.fromRGB(0, 170, 255),
 	unlock_on_death = true,
 	center_fov = true,
-	wall_check = true,
-	unlock_behind_wall = true,
+	wall_check = false,
+	unlock_behind_wall = false,
 	force_screen_gui_fov = true
 }
 
 local target = nil
 local highlight = nil
+local lock_box_container = nil
+local lock_box_lines = nil
+local lock_box_label = nil
+local esp_highlights = {} -- [Player] = Highlight
+local esp_nametags = {} -- [Player] = BillboardGui
 local fov_visible = true
 local fov_ui_visible = true
 local side_ui_visible = true
+local pill_collapsed = false
 local connections = {}
 local selected_names = {}
 local search_query = ""
 local is_closing_ui = false
 local dragging_fov = false
+local dragging_dist = false
 local dragging_fov_panel = false
 local fov_panel_drag_offset = Vector2.zero
+local dragging_esp_pill = false
+local esp_pill_drag_offset = Vector2.zero
 local listening_for_lock_key = false
 
 local function tween(obj, info, props)
@@ -155,11 +174,141 @@ if not use_drawing then
 	fallback_stroke.Parent = fallback_frame
 end
 
--- ================= MINI FOV ADJUSTER + KEYBIND UI =================
+-- ================= MINI COMPACT COLLAPSIBLE & DRAGGABLE PILL =================
+local PILL_EXPANDED_W = 282
+local PILL_COLLAPSED_W = 46
+
+local esp_pill = Instance.new("Frame")
+esp_pill.Name = "MiniEspPill"
+esp_pill.Size = UDim2.fromOffset(PILL_EXPANDED_W, 30)
+esp_pill.Position = UDim2.fromOffset(16, 16)
+esp_pill.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+esp_pill.BackgroundTransparency = 0.08
+esp_pill.BorderSizePixel = 0
+esp_pill.ClipsDescendants = true
+esp_pill.Active = true
+esp_pill.Parent = main_gui
+Instance.new("UICorner", esp_pill).CornerRadius = UDim.new(0, 8)
+
+local esp_pill_stroke = Instance.new("UIStroke", esp_pill)
+esp_pill_stroke.Thickness = 1.2
+esp_pill_stroke.Color = Color3.fromRGB(0, 210, 255)
+esp_pill_stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+local pill_drag_grip = Instance.new("TextLabel")
+pill_drag_grip.Name = "DragGrip"
+pill_drag_grip.Size = UDim2.fromOffset(18, 30)
+pill_drag_grip.Position = UDim2.fromOffset(2, 0)
+pill_drag_grip.BackgroundTransparency = 1
+pill_drag_grip.Text = "⋮⋮"
+pill_drag_grip.TextColor3 = Color3.fromRGB(130, 145, 170)
+pill_drag_grip.Font = Enum.Font.GothamBold
+pill_drag_grip.TextSize = 11
+pill_drag_grip.Parent = esp_pill
+
+local pill_content = Instance.new("Frame")
+pill_content.Name = "PillContent"
+pill_content.Size = UDim2.fromOffset(234, 22)
+pill_content.Position = UDim2.fromOffset(20, 4)
+pill_content.BackgroundTransparency = 1
+pill_content.Parent = esp_pill
+
+local esp_btn = Instance.new("TextButton")
+esp_btn.Size = UDim2.fromOffset(40, 22)
+esp_btn.Position = UDim2.fromOffset(0, 0)
+esp_btn.BackgroundColor3 = Color3.fromRGB(24, 95, 68)
+esp_btn.Text = "ESP"
+esp_btn.TextColor3 = Color3.fromRGB(220, 255, 245)
+esp_btn.Font = Enum.Font.GothamBold
+esp_btn.TextSize = 10
+esp_btn.AutoButtonColor = false
+esp_btn.Parent = pill_content
+Instance.new("UICorner", esp_btn).CornerRadius = UDim.new(0, 5)
+
+local name_esp_btn = Instance.new("TextButton")
+name_esp_btn.Size = UDim2.fromOffset(46, 22)
+name_esp_btn.Position = UDim2.fromOffset(44, 0)
+name_esp_btn.BackgroundColor3 = Color3.fromRGB(24, 95, 68)
+name_esp_btn.Text = "NAME"
+name_esp_btn.TextColor3 = Color3.fromRGB(220, 255, 245)
+name_esp_btn.Font = Enum.Font.GothamBold
+name_esp_btn.TextSize = 10
+name_esp_btn.AutoButtonColor = false
+name_esp_btn.Parent = pill_content
+Instance.new("UICorner", name_esp_btn).CornerRadius = UDim.new(0, 5)
+
+local hl_lock_btn = Instance.new("TextButton")
+hl_lock_btn.Size = UDim2.fromOffset(34, 22)
+hl_lock_btn.Position = UDim2.fromOffset(94, 0)
+hl_lock_btn.BackgroundColor3 = Color3.fromRGB(24, 95, 68)
+hl_lock_btn.Text = "HL"
+hl_lock_btn.TextColor3 = Color3.fromRGB(220, 255, 245)
+hl_lock_btn.Font = Enum.Font.GothamBold
+hl_lock_btn.TextSize = 10
+hl_lock_btn.AutoButtonColor = false
+hl_lock_btn.Parent = pill_content
+Instance.new("UICorner", hl_lock_btn).CornerRadius = UDim.new(0, 5)
+
+local tag_lock_btn = Instance.new("TextButton")
+tag_lock_btn.Size = UDim2.fromOffset(40, 22)
+tag_lock_btn.Position = UDim2.fromOffset(132, 0)
+tag_lock_btn.BackgroundColor3 = Color3.fromRGB(24, 95, 68)
+tag_lock_btn.Text = "TAG"
+tag_lock_btn.TextColor3 = Color3.fromRGB(220, 255, 245)
+tag_lock_btn.Font = Enum.Font.GothamBold
+tag_lock_btn.TextSize = 10
+tag_lock_btn.AutoButtonColor = false
+tag_lock_btn.Parent = pill_content
+Instance.new("UICorner", tag_lock_btn).CornerRadius = UDim.new(0, 5)
+
+local lock_quick_btn = Instance.new("TextButton")
+lock_quick_btn.Size = UDim2.fromOffset(50, 22)
+lock_quick_btn.Position = UDim2.fromOffset(176, 0)
+lock_quick_btn.BackgroundColor3 = Color3.fromRGB(24, 95, 68)
+lock_quick_btn.Text = "LOCK"
+lock_quick_btn.TextColor3 = Color3.fromRGB(220, 255, 240)
+lock_quick_btn.Font = Enum.Font.GothamBold
+lock_quick_btn.TextSize = 10
+lock_quick_btn.AutoButtonColor = false
+lock_quick_btn.Parent = pill_content
+Instance.new("UICorner", lock_quick_btn).CornerRadius = UDim.new(0, 5)
+
+local pill_toggle_btn = Instance.new("TextButton")
+pill_toggle_btn.Name = "PillCollapseBtn"
+pill_toggle_btn.Size = UDim2.fromOffset(22, 22)
+pill_toggle_btn.Position = UDim2.new(1, -26, 0.5, -11)
+pill_toggle_btn.BackgroundColor3 = Color3.fromRGB(34, 40, 54)
+pill_toggle_btn.Text = "‹"
+pill_toggle_btn.TextColor3 = Color3.fromRGB(140, 235, 255)
+pill_toggle_btn.Font = Enum.Font.GothamBold
+pill_toggle_btn.TextSize = 14
+pill_toggle_btn.AutoButtonColor = false
+pill_toggle_btn.Parent = esp_pill
+Instance.new("UICorner", pill_toggle_btn).CornerRadius = UDim.new(0, 5)
+
+pill_toggle_btn.MouseButton1Click:Connect(function()
+	pill_collapsed = not pill_collapsed
+	pill_toggle_btn.Text = pill_collapsed and "›" or "‹"
+	if not pill_collapsed then
+		pill_content.Visible = true
+	end
+	local tw = tween(esp_pill, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+		Size = UDim2.fromOffset(pill_collapsed and PILL_COLLAPSED_W or PILL_EXPANDED_W, 30)
+	})
+	if pill_collapsed then
+		tw.Completed:Once(function()
+			if pill_collapsed and pill_content then
+				pill_content.Visible = false
+			end
+		end)
+	end
+end)
+
+-- ================= MINI FOV + DIST + KEYBIND UI =================
 local fov_panel = Instance.new("Frame")
 fov_panel.Name = "MiniFovAdjuster"
-fov_panel.Size = UDim2.fromOffset(216, 102)
-fov_panel.Position = UDim2.new(0.5, -108, 1, -128)
+fov_panel.Size = UDim2.fromOffset(224, 152)
+fov_panel.Position = UDim2.new(0.5, -112, 1, -172)
 fov_panel.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
 fov_panel.BackgroundTransparency = 0.08
 fov_panel.BorderSizePixel = 0
@@ -174,7 +323,7 @@ fov_stroke.Color = Color3.fromRGB(0, 220, 255)
 fov_stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 
 local fov_title = Instance.new("TextLabel")
-fov_title.Size = UDim2.new(1, -68, 0, 22)
+fov_title.Size = UDim2.new(1, -124, 0, 22)
 fov_title.Position = UDim2.fromOffset(10, 4)
 fov_title.BackgroundTransparency = 1
 fov_title.Text = "FOV: " .. tostring(config.fov)
@@ -184,11 +333,23 @@ fov_title.TextSize = 11.5
 fov_title.TextXAlignment = Enum.TextXAlignment.Left
 fov_title.Parent = fov_panel
 
+local wall_toggle_btn = Instance.new("TextButton")
+wall_toggle_btn.Size = UDim2.fromOffset(62, 20)
+wall_toggle_btn.Position = UDim2.new(1, -116, 0, 5)
+wall_toggle_btn.BackgroundColor3 = Color3.fromRGB(24, 95, 68)
+wall_toggle_btn.Text = "ทะลุกำแพง"
+wall_toggle_btn.TextColor3 = Color3.fromRGB(220, 255, 240)
+wall_toggle_btn.Font = Enum.Font.GothamBold
+wall_toggle_btn.TextSize = 9.5
+wall_toggle_btn.AutoButtonColor = false
+wall_toggle_btn.Parent = fov_panel
+Instance.new("UICorner", wall_toggle_btn).CornerRadius = UDim.new(0, 5)
+
 local fov_toggle_btn = Instance.new("TextButton")
-fov_toggle_btn.Size = UDim2.fromOffset(48, 20)
-fov_toggle_btn.Position = UDim2.new(1, -56, 0, 5)
+fov_toggle_btn.Size = UDim2.fromOffset(44, 20)
+fov_toggle_btn.Position = UDim2.new(1, -50, 0, 5)
 fov_toggle_btn.BackgroundColor3 = Color3.fromRGB(24, 95, 68)
-fov_toggle_btn.Text = "ON"
+fov_toggle_btn.Text = "FOV"
 fov_toggle_btn.TextColor3 = Color3.fromRGB(220, 255, 240)
 fov_toggle_btn.Font = Enum.Font.GothamBold
 fov_toggle_btn.TextSize = 10
@@ -198,8 +359,8 @@ Instance.new("UICorner", fov_toggle_btn).CornerRadius = UDim.new(0, 5)
 
 local slider_hit_area = Instance.new("TextButton")
 slider_hit_area.Name = "SliderHitArea"
-slider_hit_area.Size = UDim2.new(1, -16, 0, 22)
-slider_hit_area.Position = UDim2.fromOffset(8, 29)
+slider_hit_area.Size = UDim2.new(1, -16, 0, 20)
+slider_hit_area.Position = UDim2.fromOffset(8, 27)
 slider_hit_area.BackgroundTransparency = 1
 slider_hit_area.Text = ""
 slider_hit_area.AutoButtonColor = false
@@ -208,8 +369,8 @@ slider_hit_area.Parent = fov_panel
 
 local slider_track = Instance.new("Frame")
 slider_track.Name = "SliderTrack"
-slider_track.Size = UDim2.new(1, -20, 0, 8)
-slider_track.Position = UDim2.fromOffset(10, 36)
+slider_track.Size = UDim2.new(1, -20, 0, 7)
+slider_track.Position = UDim2.fromOffset(10, 33)
 slider_track.BackgroundColor3 = Color3.fromRGB(32, 37, 48)
 slider_track.BorderSizePixel = 0
 slider_track.ZIndex = 2
@@ -227,7 +388,7 @@ slider_fill.Parent = slider_track
 Instance.new("UICorner", slider_fill).CornerRadius = UDim.new(1, 0)
 
 local slider_knob = Instance.new("Frame")
-slider_knob.Size = UDim2.fromOffset(14, 14)
+slider_knob.Size = UDim2.fromOffset(13, 13)
 slider_knob.AnchorPoint = Vector2.new(0.5, 0.5)
 slider_knob.Position = UDim2.new(init_ratio, 0, 0.5, 0)
 slider_knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
@@ -236,9 +397,60 @@ slider_knob.ZIndex = 4
 slider_knob.Parent = slider_track
 Instance.new("UICorner", slider_knob).CornerRadius = UDim.new(1, 0)
 
+local dist_title = Instance.new("TextLabel")
+dist_title.Size = UDim2.new(1, -20, 0, 18)
+dist_title.Position = UDim2.fromOffset(10, 48)
+dist_title.BackgroundTransparency = 1
+dist_title.Text = "ระยะล็อก: " .. tostring(config.max_dist) .. "m"
+dist_title.TextColor3 = Color3.fromRGB(160, 255, 200)
+dist_title.Font = Enum.Font.GothamBold
+dist_title.TextSize = 11
+dist_title.TextXAlignment = Enum.TextXAlignment.Left
+dist_title.Parent = fov_panel
+
+local dist_hit_area = Instance.new("TextButton")
+dist_hit_area.Name = "DistHitArea"
+dist_hit_area.Size = UDim2.new(1, -16, 0, 20)
+dist_hit_area.Position = UDim2.fromOffset(8, 67)
+dist_hit_area.BackgroundTransparency = 1
+dist_hit_area.Text = ""
+dist_hit_area.AutoButtonColor = false
+dist_hit_area.ZIndex = 3
+dist_hit_area.Parent = fov_panel
+
+local dist_track = Instance.new("Frame")
+dist_track.Name = "DistTrack"
+dist_track.Size = UDim2.new(1, -20, 0, 7)
+dist_track.Position = UDim2.fromOffset(10, 73)
+dist_track.BackgroundColor3 = Color3.fromRGB(32, 37, 48)
+dist_track.BorderSizePixel = 0
+dist_track.ZIndex = 2
+dist_track.Parent = fov_panel
+Instance.new("UICorner", dist_track).CornerRadius = UDim.new(1, 0)
+
+local init_dist_ratio = math.clamp((config.max_dist - config.min_dist) / (config.max_dist_limit - config.min_dist), 0, 1)
+
+local dist_fill = Instance.new("Frame")
+dist_fill.Size = UDim2.new(init_dist_ratio, 0, 1, 0)
+dist_fill.BackgroundColor3 = Color3.fromRGB(0, 255, 160)
+dist_fill.BorderSizePixel = 0
+dist_fill.ZIndex = 2
+dist_fill.Parent = dist_track
+Instance.new("UICorner", dist_fill).CornerRadius = UDim.new(1, 0)
+
+local dist_knob = Instance.new("Frame")
+dist_knob.Size = UDim2.fromOffset(13, 13)
+dist_knob.AnchorPoint = Vector2.new(0.5, 0.5)
+dist_knob.Position = UDim2.new(init_dist_ratio, 0, 0.5, 0)
+dist_knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+dist_knob.BorderSizePixel = 0
+dist_knob.ZIndex = 4
+dist_knob.Parent = dist_track
+Instance.new("UICorner", dist_knob).CornerRadius = UDim.new(1, 0)
+
 local key_row = Instance.new("Frame")
 key_row.Size = UDim2.new(1, -16, 0, 24)
-key_row.Position = UDim2.fromOffset(8, 56)
+key_row.Position = UDim2.fromOffset(8, 96)
 key_row.BackgroundTransparency = 1
 key_row.Parent = fov_panel
 
@@ -312,15 +524,323 @@ Instance.new("UICorner", mb5_btn).CornerRadius = UDim.new(0, 5)
 
 local hint_lbl = Instance.new("TextLabel")
 hint_lbl.Size = UDim2.new(1, -16, 0, 14)
-hint_lbl.Position = UDim2.fromOffset(8, 82)
+hint_lbl.Position = UDim2.fromOffset(8, 128)
 hint_lbl.BackgroundTransparency = 1
-hint_lbl.Text = "Fn / F5: Toggle FOV UI"
+hint_lbl.Text = "Fn/F5: ซ่อนแถบ | Insert: เปิดรายชื่อ"
 hint_lbl.TextColor3 = Color3.fromRGB(125, 136, 158)
 hint_lbl.Font = Enum.Font.Gotham
 hint_lbl.TextSize = 9
 hint_lbl.TextXAlignment = Enum.TextXAlignment.Left
 hint_lbl.TextTruncate = Enum.TextTruncate.AtEnd
 hint_lbl.Parent = fov_panel
+
+-- ================= BRACKET LOCK BOX (กรอบขีดพอดีตัวละคร) =================
+local function make_line_frame(parent)
+	local f = Instance.new("Frame")
+	f.BackgroundColor3 = config.lock_box_clr
+	f.BorderSizePixel = 0
+	f.ZIndex = 999990
+	f.Visible = false
+	f.Parent = parent
+	return f
+end
+
+local function remove_lock_box()
+	if lock_box_container then
+		pcall(function() lock_box_container:Destroy() end)
+		lock_box_container = nil
+	end
+	lock_box_lines = nil
+	lock_box_label = nil
+end
+
+local function create_lock_box()
+	remove_lock_box()
+	local holder = Instance.new("Folder")
+	holder.Name = "LockBracketHolder"
+	holder.Parent = main_gui
+
+	local lines = {
+		top_left_h = make_line_frame(holder),
+		top_left_v = make_line_frame(holder),
+		top_right_h = make_line_frame(holder),
+		top_right_v = make_line_frame(holder),
+		bot_left_h = make_line_frame(holder),
+		bot_left_v = make_line_frame(holder),
+		bot_right_h = make_line_frame(holder),
+		bot_right_v = make_line_frame(holder),
+	}
+
+	local tag = Instance.new("TextLabel")
+	tag.Name = "LockTargetLabel"
+	tag.AnchorPoint = Vector2.new(0.5, 1)
+	tag.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+	tag.BackgroundTransparency = 0.2
+	tag.TextColor3 = Color3.fromRGB(0, 255, 160)
+	tag.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+	tag.TextStrokeTransparency = 0.25
+	tag.Font = Enum.Font.GothamBold
+	tag.TextSize = 10.5
+	tag.ZIndex = 999992
+	tag.Visible = false
+	tag.Parent = holder
+	Instance.new("UICorner", tag).CornerRadius = UDim.new(0, 4)
+
+	local st = Instance.new("UIStroke", tag)
+	st.Color = Color3.fromRGB(0, 255, 160)
+	st.Thickness = 1
+
+	lock_box_container = holder
+	lock_box_lines = lines
+	lock_box_label = tag
+end
+
+local function set_lock_box_visible(vis)
+	if lock_box_lines then
+		for _, f in pairs(lock_box_lines) do
+			f.Visible = vis
+		end
+	end
+	if lock_box_label then
+		lock_box_label.Visible = vis and config.lock_tag_enabled
+	end
+end
+
+local function get_distance_to_target(target_part)
+	local cam = get_cam()
+	if not target_part then return math.huge end
+	if lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") then
+		return (lp.Character.HumanoidRootPart.Position - target_part.Position).Magnitude
+	elseif cam then
+		return (cam.CFrame.Position - target_part.Position).Magnitude
+	end
+	return 0
+end
+
+local function update_lock_box(char)
+	if not char or not char.Parent or not lock_box_lines or not lock_box_label then
+		set_lock_box_visible(false)
+		return
+	end
+
+	local cam = get_cam()
+	local head = char:FindFirstChild("Head")
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not cam or (not head and not root) then
+		set_lock_box_visible(false)
+		return
+	end
+
+	local top_world = head and (head.Position + Vector3.new(0, head.Size.Y * 0.55, 0)) or (root.Position + Vector3.new(0, 2.5, 0))
+	local bottom_world
+	if root then
+		bottom_world = root.Position - Vector3.new(0, root.Size.Y * 0.5 + 2.4, 0)
+	else
+		bottom_world = top_world - Vector3.new(0, 5.2, 0)
+	end
+
+	local top_sp, top_vis = cam:WorldToViewportPoint(top_world)
+	local bot_sp, bot_vis = cam:WorldToViewportPoint(bottom_world)
+	if (not top_vis and not bot_vis) or top_sp.Z <= 0 or bot_sp.Z <= 0 then
+		set_lock_box_visible(false)
+		return
+	end
+
+	local screen_h = math.max(14, math.abs(bot_sp.Y - top_sp.Y))
+	local screen_w = math.clamp(math.floor(screen_h * 0.56), 10, 140)
+	local center_x = (top_sp.X + bot_sp.X) * 0.5
+	local min_y = math.min(top_sp.Y, bot_sp.Y)
+	local max_y = math.max(top_sp.Y, bot_sp.Y)
+
+	local x1 = math.floor(center_x - screen_w * 0.5)
+	local x2 = math.floor(center_x + screen_w * 0.5)
+	local y1 = math.floor(min_y)
+	local y2 = math.floor(max_y)
+	local box_w = math.max(10, x2 - x1)
+	local box_h = math.max(14, y2 - y1)
+
+	local arm_x = math.clamp(math.floor(box_w * 0.25), 4, 12)
+	local arm_y = math.clamp(math.floor(box_h * 0.20), 5, 16)
+	local t = 1.5
+
+	local l = lock_box_lines
+	l.top_left_h.Position = UDim2.fromOffset(x1, y1)
+	l.top_left_h.Size = UDim2.fromOffset(arm_x, t)
+	l.top_left_v.Position = UDim2.fromOffset(x1, y1)
+	l.top_left_v.Size = UDim2.fromOffset(t, arm_y)
+
+	l.top_right_h.Position = UDim2.fromOffset(x2 - arm_x, y1)
+	l.top_right_h.Size = UDim2.fromOffset(arm_x, t)
+	l.top_right_v.Position = UDim2.fromOffset(x2 - t, y1)
+	l.top_right_v.Size = UDim2.fromOffset(t, arm_y)
+
+	l.bot_left_h.Position = UDim2.fromOffset(x1, y2 - t)
+	l.bot_left_h.Size = UDim2.fromOffset(arm_x, t)
+	l.bot_left_v.Position = UDim2.fromOffset(x1, y2 - arm_y)
+	l.bot_left_v.Size = UDim2.fromOffset(t, arm_y)
+
+	l.bot_right_h.Position = UDim2.fromOffset(x2 - arm_x, y2 - t)
+	l.bot_right_h.Size = UDim2.fromOffset(arm_x, t)
+	l.bot_right_v.Position = UDim2.fromOffset(x2 - t, y2 - arm_y)
+	l.bot_right_v.Size = UDim2.fromOffset(t, arm_y)
+
+	for _, f in pairs(l) do
+		f.Visible = true
+	end
+
+	if config.lock_tag_enabled then
+		local plr = plrs:GetPlayerFromCharacter(char)
+		local shown_name = plr and plr.Name or char.Name
+		local d = math.floor(get_distance_to_target(target) + 0.5)
+		lock_box_label.Text = " " .. shown_name .. " [" .. tostring(d) .. "m] "
+		lock_box_label.Size = UDim2.fromOffset(math.max(60, #lock_box_label.Text * 6.2), 16)
+		lock_box_label.Position = UDim2.fromOffset(math.floor((x1 + x2) * 0.5), y1 - 2)
+		lock_box_label.Visible = true
+	else
+		lock_box_label.Visible = false
+	end
+end
+
+local function remove_highlight()
+	if highlight then
+		pcall(function() highlight:Destroy() end)
+		highlight = nil
+	end
+end
+
+local function create_highlight(char)
+	remove_highlight()
+	if not config.lock_highlight_enabled or not char then return end
+
+	pcall(function()
+		local hl = Instance.new("Highlight")
+		hl.Name = "CamlockHighlight"
+		hl.Adornee = char
+		hl.FillColor = config.highlight_fill
+		hl.FillTransparency = 0.72
+		hl.OutlineColor = config.highlight_clr
+		hl.OutlineTransparency = 0
+		hl.Parent = char
+		highlight = hl
+	end)
+end
+
+local function sync_esp_ui()
+	esp_btn.BackgroundColor3 = config.esp_enabled and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(95, 32, 42)
+	esp_btn.TextColor3 = config.esp_enabled and Color3.fromRGB(220, 255, 245) or Color3.fromRGB(185, 165, 170)
+end
+
+local function sync_name_esp_ui()
+	name_esp_btn.BackgroundColor3 = config.name_esp_enabled and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(95, 32, 42)
+	name_esp_btn.TextColor3 = config.name_esp_enabled and Color3.fromRGB(220, 255, 245) or Color3.fromRGB(185, 165, 170)
+end
+
+local function sync_lock_highlight_ui()
+	hl_lock_btn.BackgroundColor3 = config.lock_highlight_enabled and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(95, 32, 42)
+	hl_lock_btn.TextColor3 = config.lock_highlight_enabled and Color3.fromRGB(220, 255, 245) or Color3.fromRGB(185, 165, 170)
+end
+
+local function sync_lock_tag_ui()
+	tag_lock_btn.BackgroundColor3 = config.lock_tag_enabled and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(95, 32, 42)
+	tag_lock_btn.TextColor3 = config.lock_tag_enabled and Color3.fromRGB(220, 255, 245) or Color3.fromRGB(185, 165, 170)
+end
+
+local function sync_lock_quick_ui()
+	lock_quick_btn.BackgroundColor3 = config.enabled and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(95, 32, 42)
+	lock_quick_btn.TextColor3 = config.enabled and Color3.fromRGB(220, 255, 240) or Color3.fromRGB(185, 165, 170)
+end
+
+local function clear_all_esp()
+	for plr, hl in pairs(esp_highlights) do
+		if hl then
+			pcall(function() hl:Destroy() end)
+		end
+		esp_highlights[plr] = nil
+	end
+end
+
+local function clear_all_nametags()
+	for plr, tag in pairs(esp_nametags) do
+		if tag then
+			pcall(function() tag:Destroy() end)
+		end
+		esp_nametags[plr] = nil
+	end
+end
+
+local function set_esp_enabled(state)
+	config.esp_enabled = state
+	sync_esp_ui()
+	if not config.esp_enabled then
+		clear_all_esp()
+	end
+end
+
+local function set_name_esp_enabled(state)
+	config.name_esp_enabled = state
+	sync_name_esp_ui()
+	if not config.name_esp_enabled then
+		clear_all_nametags()
+	end
+end
+
+local function set_lock_highlight_enabled(state)
+	config.lock_highlight_enabled = state
+	sync_lock_highlight_ui()
+	if config.lock_highlight_enabled then
+		if target and target.Parent then
+			create_highlight(target.Parent)
+		end
+	else
+		remove_highlight()
+	end
+end
+
+local function set_lock_tag_enabled(state)
+	config.lock_tag_enabled = state
+	sync_lock_tag_ui()
+	if lock_box_label then
+		lock_box_label.Visible = config.lock_tag_enabled and (target ~= nil)
+	end
+end
+
+esp_btn.MouseButton1Click:Connect(function()
+	set_esp_enabled(not config.esp_enabled)
+end)
+
+name_esp_btn.MouseButton1Click:Connect(function()
+	set_name_esp_enabled(not config.name_esp_enabled)
+end)
+
+hl_lock_btn.MouseButton1Click:Connect(function()
+	set_lock_highlight_enabled(not config.lock_highlight_enabled)
+end)
+
+tag_lock_btn.MouseButton1Click:Connect(function()
+	set_lock_tag_enabled(not config.lock_tag_enabled)
+end)
+
+lock_quick_btn.MouseButton1Click:Connect(function()
+	config.enabled = not config.enabled
+	sync_lock_quick_ui()
+	if not config.enabled and target then
+		target = nil
+		remove_lock_box()
+		remove_highlight()
+	end
+end)
+
+local function sync_wall_ui()
+	local through_wall = not config.wall_check
+	wall_toggle_btn.Text = through_wall and "ทะลุกำแพง" or "ติดกำแพง"
+	wall_toggle_btn.BackgroundColor3 = through_wall and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(140, 85, 25)
+end
+
+wall_toggle_btn.MouseButton1Click:Connect(function()
+	config.wall_check = not config.wall_check
+	config.unlock_behind_wall = config.wall_check
+	sync_wall_ui()
+end)
 
 local function refresh_key_ui()
 	if listening_for_lock_key then
@@ -403,7 +923,6 @@ local function is_lock_trigger(input)
 end
 
 local function sync_fov_toggle_ui()
-	fov_toggle_btn.Text = fov_visible and "ON" or "OFF"
 	fov_toggle_btn.BackgroundColor3 = fov_visible and Color3.fromRGB(24, 95, 68) or Color3.fromRGB(95, 32, 42)
 end
 
@@ -424,18 +943,62 @@ local function update_slider_from_x(screen_x)
 	set_fov_value(config.min_fov + ratio * (config.max_fov - config.min_fov))
 end
 
+local function set_dist_value(val)
+	local stepped = math.floor((val + 5) / 10) * 10
+	local clamped = math.clamp(stepped, config.min_dist, config.max_dist_limit)
+	config.max_dist = clamped
+	dist_title.Text = "ระยะล็อก: " .. tostring(clamped) .. "m"
+	local ratio = (clamped - config.min_dist) / (config.max_dist_limit - config.min_dist)
+	dist_fill.Size = UDim2.new(ratio, 0, 1, 0)
+	dist_knob.Position = UDim2.new(ratio, 0, 0.5, 0)
+end
+
+local function update_dist_from_x(screen_x)
+	local abs_pos = dist_track.AbsolutePosition.X
+	local abs_size = dist_track.AbsoluteSize.X
+	if abs_size <= 0 then return end
+	local ratio = math.clamp((screen_x - abs_pos) / abs_size, 0, 1)
+	set_dist_value(config.min_dist + ratio * (config.max_dist_limit - config.min_dist))
+end
+
 slider_hit_area.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		dragging_fov = true
+		dragging_dist = false
 		dragging_fov_panel = false
+		dragging_esp_pill = false
 		update_slider_from_x(input.Position.X)
 	end
 end)
 
+dist_hit_area.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging_dist = true
+		dragging_fov = false
+		dragging_fov_panel = false
+		dragging_esp_pill = false
+		update_dist_from_x(input.Position.X)
+	end
+end)
+
+esp_pill.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging_esp_pill = true
+		dragging_fov_panel = false
+		dragging_fov = false
+		dragging_dist = false
+		esp_pill_drag_offset = Vector2.new(
+			input.Position.X - esp_pill.AbsolutePosition.X,
+			input.Position.Y - esp_pill.AbsolutePosition.Y
+		)
+	end
+end)
+
 fov_panel.InputBegan:Connect(function(input)
-	if dragging_fov then return end
+	if dragging_fov or dragging_dist then return end
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		dragging_fov_panel = true
+		dragging_esp_pill = false
 		fov_panel_drag_offset = Vector2.new(
 			input.Position.X - fov_panel.AbsolutePosition.X,
 			input.Position.Y - fov_panel.AbsolutePosition.Y
@@ -447,6 +1010,13 @@ table.insert(connections, uis.InputChanged:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 		if dragging_fov then
 			update_slider_from_x(input.Position.X)
+		elseif dragging_dist then
+			update_dist_from_x(input.Position.X)
+		elseif dragging_esp_pill and esp_pill and esp_pill.Parent then
+			esp_pill.Position = UDim2.fromOffset(
+				input.Position.X - esp_pill_drag_offset.X,
+				input.Position.Y - esp_pill_drag_offset.Y
+			)
 		elseif dragging_fov_panel and fov_panel and fov_panel.Parent then
 			fov_panel.Position = UDim2.fromOffset(
 				input.Position.X - fov_panel_drag_offset.X,
@@ -459,7 +1029,9 @@ end))
 table.insert(connections, uis.InputEnded:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		dragging_fov = false
+		dragging_dist = false
 		dragging_fov_panel = false
+		dragging_esp_pill = false
 	end
 end))
 
@@ -523,7 +1095,8 @@ header.BackgroundTransparency = 1
 header.Text = "CAMLOCK UI"
 header.TextColor3 = Color3.fromRGB(245, 247, 255)
 header.Font = Enum.Font.GothamBold
-header.TextSize = 12
+header.TextSize = 11.5
+header.TextTruncate = Enum.TextTruncate.AtEnd
 header.TextXAlignment = Enum.TextXAlignment.Left
 header.Parent = top_bar
 
@@ -799,7 +1372,7 @@ local function is_visible_to_camera(target_part)
 	return false
 end
 
--- ================= FOV & CAMLOCK LOGIC =================
+-- ================= FOV & ESP & NAMETAG & CAMLOCK LOGIC =================
 local function set_fov_visible(state)
 	fov_visible = state
 	sync_fov_toggle_ui()
@@ -851,30 +1424,6 @@ local function notify(title, msg)
 	end)
 end
 
-local function remove_highlight()
-	if highlight then
-		pcall(function() highlight:Destroy() end)
-		highlight = nil
-	end
-end
-
-local function create_highlight(char)
-	remove_highlight()
-	if not char then return end
-
-	pcall(function()
-		local hl = Instance.new("Highlight")
-		hl.Name = "CamlockHighlight"
-		hl.Adornee = char
-		hl.FillColor = config.highlight_fill
-		hl.FillTransparency = 0.75
-		hl.OutlineColor = config.highlight_clr
-		hl.OutlineTransparency = 0
-		hl.Parent = char
-		highlight = hl
-	end)
-end
-
 local function is_valid_char(char)
 	if not char or not char.Parent then return false end
 	local part = char:FindFirstChild(config.part)
@@ -896,6 +1445,118 @@ local function has_any_selected()
 	return false
 end
 
+local function create_small_nametag(plr, head_part)
+	local ok, bb = pcall(function()
+		local gui = Instance.new("BillboardGui")
+		gui.Name = "SmallEspNameTag"
+		gui.Adornee = head_part
+		gui.Size = UDim2.fromOffset(110, 18)
+		gui.StudsOffset = Vector3.new(0, 1.9, 0)
+		gui.AlwaysOnTop = true
+		gui.MaxDistance = 2500
+		gui.Parent = main_gui
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Name = "NameLbl"
+		lbl.Size = UDim2.fromScale(1, 1)
+		lbl.BackgroundTransparency = 1
+		lbl.Text = plr.DisplayName ~= plr.Name and plr.DisplayName or plr.Name
+		lbl.TextColor3 = Color3.fromRGB(235, 245, 255)
+		lbl.TextStrokeColor3 = Color3.fromRGB(10, 12, 18)
+		lbl.TextStrokeTransparency = 0.25
+		lbl.Font = Enum.Font.GothamBold
+		lbl.TextSize = 11
+		lbl.Parent = gui
+
+		return gui
+	end)
+	if ok and bb then
+		return bb
+	end
+	return nil
+end
+
+local function update_esp_and_nametags()
+	local filter_active = has_any_selected()
+	local locked_char = target and target.Parent or nil
+
+	for plr, hl in pairs(esp_highlights) do
+		if (not config.esp_enabled) or not plr or not plr.Parent or not plr.Character or plr.Character == locked_char then
+			if hl then
+				pcall(function() hl:Destroy() end)
+			end
+			esp_highlights[plr] = nil
+		end
+	end
+
+	for plr, tag in pairs(esp_nametags) do
+		if (not config.name_esp_enabled) or not plr or not plr.Parent or not plr.Character or plr.Character == locked_char then
+			if tag then
+				pcall(function() tag:Destroy() end)
+			end
+			esp_nametags[plr] = nil
+		end
+	end
+
+	if not config.esp_enabled and not config.name_esp_enabled then
+		return
+	end
+
+	for _, plr in ipairs(plrs:GetPlayers()) do
+		if plr ~= lp and plr.Character and plr.Character ~= locked_char then
+			local char = plr.Character
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			local alive = (not config.unlock_on_death) or (hum and hum.Health > 0)
+			local allowed = (not filter_active) or selected_names[plr.Name]
+
+			if config.esp_enabled and alive and allowed then
+				local hl = esp_highlights[plr]
+				if not hl or not hl.Parent then
+					local ok, created = pcall(function()
+						local h = Instance.new("Highlight")
+						h.Name = "PlayerEspHighlight"
+						h.Adornee = char
+						h.FillColor = config.esp_fill
+						h.FillTransparency = 0.82
+						h.OutlineColor = config.esp_clr
+						h.OutlineTransparency = 0.1
+						h.Parent = char
+						return h
+					end)
+					if ok and created then
+						esp_highlights[plr] = created
+					end
+				elseif hl.Adornee ~= char then
+					hl.Adornee = char
+				end
+			else
+				if esp_highlights[plr] then
+					pcall(function() esp_highlights[plr]:Destroy() end)
+					esp_highlights[plr] = nil
+				end
+			end
+
+			local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+			if config.name_esp_enabled and alive and allowed and head then
+				local tag = esp_nametags[plr]
+				if not tag or not tag.Parent then
+					tag = create_small_nametag(plr, head)
+					if tag then
+						esp_nametags[plr] = tag
+					end
+				elseif tag.Adornee ~= head then
+					tag.Adornee = head
+				end
+			else
+				if esp_nametags[plr] then
+					pcall(function() esp_nametags[plr]:Destroy() end)
+					esp_nametags[plr] = nil
+				end
+			end
+		end
+	end
+end
+
 local function get_closest()
 	local cam = get_cam()
 	if not cam then return nil end
@@ -909,12 +1570,15 @@ local function get_closest()
 		if v ~= lp and is_valid_char(v.Character) then
 			if (not filter_active) or selected_names[v.Name] then
 				local target_part = v.Character[config.part]
-				local pos, vis = cam:WorldToViewportPoint(target_part.Position)
-				if vis and pos.Z > 0 then
-					local mag = (Vector2.new(pos.X, pos.Y) - origin).Magnitude
-					if mag < dist and is_visible_to_camera(target_part) then
-						dist = mag
-						temp_target = target_part
+				local world_dist = get_distance_to_target(target_part)
+				if world_dist <= config.max_dist then
+					local pos, vis = cam:WorldToViewportPoint(target_part.Position)
+					if vis and pos.Z > 0 then
+						local mag = (Vector2.new(pos.X, pos.Y) - origin).Magnitude
+						if mag < dist and is_visible_to_camera(target_part) then
+							dist = mag
+							temp_target = target_part
+						end
 					end
 				end
 			end
@@ -927,6 +1591,11 @@ end
 local function unlock_target(silent)
 	target = nil
 	remove_highlight()
+	remove_lock_box()
+	if header and header.Parent then
+		header.Text = "CAMLOCK UI"
+		header.TextColor3 = Color3.fromRGB(245, 247, 255)
+	end
 	if status_dot and status_dot.Parent then
 		status_dot.BackgroundColor3 = Color3.fromRGB(0, 255, 160)
 	end
@@ -984,6 +1653,17 @@ end))
 
 table.insert(connections, plrs.PlayerRemoving:Connect(function(plr)
 	selected_names[plr.Name] = nil
+	if esp_highlights[plr] then
+		pcall(function() esp_highlights[plr]:Destroy() end)
+		esp_highlights[plr] = nil
+	end
+	if esp_nametags[plr] then
+		pcall(function() esp_nametags[plr]:Destroy() end)
+		esp_nametags[plr] = nil
+	end
+	if target and target.Parent == plr.Character then
+		unlock_target(true)
+	end
 	update_selected_count()
 	if not is_closing_ui then
 		refresh_player_list()
@@ -993,6 +1673,12 @@ end))
 refresh_player_list()
 update_selected_count()
 refresh_key_ui()
+sync_wall_ui()
+sync_esp_ui()
+sync_name_esp_ui()
+sync_lock_highlight_ui()
+sync_lock_tag_ui()
+sync_lock_quick_ui()
 
 local function handle_lock_press()
 	if not config.enabled then return end
@@ -1003,11 +1689,25 @@ local function handle_lock_press()
 		if found then
 			target = found
 			local char = target.Parent
+			local plr = plrs:GetPlayerFromCharacter(char)
+			if plr and esp_highlights[plr] then
+				pcall(function() esp_highlights[plr]:Destroy() end)
+				esp_highlights[plr] = nil
+			end
+			if plr and esp_nametags[plr] then
+				pcall(function() esp_nametags[plr]:Destroy() end)
+				esp_nametags[plr] = nil
+			end
 			create_highlight(char)
+			create_lock_box()
+			if header and header.Parent then
+				local shown_name = plr and plr.Name or char.Name
+				header.Text = "LOCKED: " .. shown_name
+				header.TextColor3 = Color3.fromRGB(0, 255, 160)
+			end
 			if status_dot and status_dot.Parent then
 				status_dot.BackgroundColor3 = Color3.fromRGB(255, 70, 95)
 			end
-			local plr = plrs:GetPlayerFromCharacter(char)
 			notify("Camlock", "Locked onto: " .. (plr and plr.Name or char.Name))
 		end
 	end
@@ -1120,6 +1820,7 @@ end
 local rot = 0
 table.insert(connections, rs.RenderStepped:Connect(function(dt)
 	pcall(poll_extra_mouse_buttons)
+	pcall(update_esp_and_nametags)
 
 	if border_grad and border_grad.Parent then
 		rot = (rot + dt * 90) % 360
@@ -1131,9 +1832,17 @@ table.insert(connections, rs.RenderStepped:Connect(function(dt)
 
 	update_fov_visual(origin, closest and config.target_clr or config.idle_clr)
 
-	if not config.enabled then return end
+	if not config.enabled then
+		set_lock_box_visible(false)
+		return
+	end
 
 	if target and is_valid_char(target.Parent) then
+		if get_distance_to_target(target) > config.max_dist then
+			unlock_target(true)
+			return
+		end
+
 		if config.unlock_behind_wall and not is_visible_to_camera(target) then
 			unlock_target(true)
 			return
@@ -1145,11 +1854,22 @@ table.insert(connections, rs.RenderStepped:Connect(function(dt)
 			cam.CFrame = CFrame.new(cam.CFrame.Position, lock_pos)
 		end
 
-		if not target.Parent:FindFirstChild("CamlockHighlight") then
-			create_highlight(target.Parent)
+		if config.lock_highlight_enabled then
+			if not target.Parent:FindFirstChild("CamlockHighlight") then
+				create_highlight(target.Parent)
+			end
+		else
+			remove_highlight()
 		end
+
+		if not lock_box_container or not lock_box_container.Parent then
+			create_lock_box()
+		end
+		update_lock_box(target.Parent)
 	elseif target then
 		unlock_target(true)
+	else
+		set_lock_box_visible(false)
 	end
 end))
 
@@ -1159,6 +1879,9 @@ env._DahoodCamlockCleanup = function()
 	end
 	table.clear(connections)
 	remove_highlight()
+	remove_lock_box()
+	clear_all_esp()
+	clear_all_nametags()
 	if circle then
 		pcall(function() circle:Remove() end)
 		circle = nil
@@ -1170,4 +1893,4 @@ env._DahoodCamlockCleanup = function()
 	end
 end
 
-notify("Camlock", "Script Loaded")
+notify("Camlock", "Loaded: HL + TAG Toggles Ready")
